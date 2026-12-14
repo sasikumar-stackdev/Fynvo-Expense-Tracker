@@ -23,13 +23,19 @@ export function createDefaultSettings(): AppSettings {
     firstDayOfWeek: 1,
     passcodeHash: null,
     biometricEnabled: false,
+    deviceLockEnabled: false,
     reminderEnabled: false,
     reminderTime: '20:00',
     lastSyncAt: null,
     autoCaptureEnabled: false,
     autoPostCaptured: false,
     capturePopupEnabled: true,
-    defaultCaptureAccountId: null
+    defaultCaptureAccountId: null,
+    autoBackupFrequency: 'weekly',
+    autoBackupMaxCopies: 5,
+    autoBackupFolderUri: null,
+    autoBackupFolderLabel: 'Documents/Fynvo Backups',
+    lastAutoBackupAt: null
   };
 }
 

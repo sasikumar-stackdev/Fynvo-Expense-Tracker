@@ -5,6 +5,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { ModalController, ToastController } from '@ionic/angular/standalone';
 import { CapturedDraft } from '@fynvo/shared';
 import { CaptureConfirmModalComponent } from '../features/capture-confirm-modal/capture-confirm-modal.component';
+import { SplitExpenseModalComponent } from '../features/splits/split-expense-modal.component';
 import { TransactionModalComponent } from '../features/transaction-modal/transaction-modal.component';
 import { FinanceStore } from './finance.store';
 
@@ -18,9 +19,20 @@ export interface CapturedNotificationItem {
   amountDisplay?: string;
   type?: 'income' | 'expense' | 'transfer';
   merchant?: string;
+  note?: string;
+  accountId?: string;
   categoryId?: string;
   categoryName?: string;
   resolution?: 'pending' | 'approved' | 'dismissed';
+}
+
+export interface CapturedResolutionEvent {
+  id: string;
+  resolution: 'approved' | 'dismissed' | 'pending';
+  categoryId?: string;
+  accountId?: string;
+  type?: 'income' | 'expense' | 'transfer';
+  note?: string;
 }
 
 export interface WidgetSnapshotPayload {
@@ -66,12 +78,21 @@ export interface AutoCapturePluginInterface {
     accounts: Array<{ id: string; name: string }>;
     defaultAccountId: string;
   }): Promise<void>;
-  drainQueue(): Promise<{ items: CapturedNotificationItem[]; pendingEditId?: string }>;
+  drainQueue(): Promise<{
+    items: CapturedNotificationItem[];
+    resolutions?: CapturedResolutionEvent[];
+    pendingEditId?: string;
+    pendingSplitId?: string;
+  }>;
   consumePendingShareUrl(): Promise<{ url: string }>;
   updateWidgetData(snapshot: WidgetSnapshotPayload): Promise<void>;
   addListener(
     eventName: 'captureReceived',
     listenerFunc: (item: CapturedNotificationItem) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'resolutionApplied',
+    listenerFunc: (event: CapturedResolutionEvent) => void
   ): Promise<{ remove: () => Promise<void> }>;
   addListener(
     eventName: 'shareCapture',
@@ -91,6 +112,8 @@ export class AutoCaptureService {
 
   private initialized = false;
   private activePopupDraftId: string | null = null;
+  private activeEditorDraftId: string | null = null;
+  private drainPromise: Promise<number> | null = null;
 
   private static readonly AUTO_ENABLED_ONCE_KEY = 'fynvo_capture_auto_enabled_once';
 
@@ -122,6 +145,10 @@ export class AutoCaptureService {
 
     void AutoCaptureNative.addListener('captureReceived', (item) => {
       void this.handleForegroundCapture(item);
+    });
+
+    void AutoCaptureNative.addListener('resolutionApplied', (ev) => {
+      void this.handleNativeResolution(ev);
     });
 
     void AutoCaptureNative.addListener('shareCapture', ({ url }) => {
@@ -252,11 +279,26 @@ export class AutoCaptureService {
     }
   }
 
-  async drainAndIngest(): Promise<number> {
+  async drainAndIngest(options?: { suppressPendingLaunch?: boolean }): Promise<number> {
     if (!this.isAndroid) return 0;
+    if (this.drainPromise) {
+      return this.drainPromise;
+    }
+
+    this.drainPromise = this.executeDrainAndIngest(
+      Boolean(options?.suppressPendingLaunch)
+    ).finally(() => {
+      this.drainPromise = null;
+    });
+    return this.drainPromise;
+  }
+
+  private async executeDrainAndIngest(suppressPendingLaunch = false): Promise<number> {
     try {
-      const { items, pendingEditId } = await AutoCaptureNative.drainQueue();
+      const { items, resolutions, pendingEditId, pendingSplitId } = await AutoCaptureNative.drainQueue();
       const list = Array.isArray(items) ? items : [];
+      const resList = Array.isArray(resolutions) ? resolutions : [];
+
       let count = 0;
       let savedCount = 0;
       for (const item of list) {
@@ -265,6 +307,13 @@ export class AutoCaptureService {
           count += 1;
         }
         if (res.status === 'saved') {
+          savedCount += 1;
+        }
+      }
+
+      for (const ev of resList) {
+        const applied = await this.store.applyNativeResolution(ev);
+        if (applied && ev.resolution === 'approved') {
           savedCount += 1;
         }
       }
@@ -278,10 +327,17 @@ export class AutoCaptureService {
         await toast.present();
       }
 
-      if (pendingEditId) {
-        const draft = this.store.pendingDrafts().find((d) => d.id === pendingEditId);
-        if (draft) {
-          void this.openDraftEditorModal(draft);
+      if (!suppressPendingLaunch) {
+        if (pendingSplitId) {
+          const draft = this.store.pendingDrafts().find((d) => d.id === pendingSplitId);
+          if (draft) {
+            void this.openDraftSplitModal(draft);
+          }
+        } else if (pendingEditId) {
+          const draft = this.store.pendingDrafts().find((d) => d.id === pendingEditId);
+          if (draft) {
+            void this.openDraftEditorModal(draft);
+          }
         }
       }
 
@@ -291,16 +347,34 @@ export class AutoCaptureService {
     }
   }
 
-  async openDraftForConfirmation(draftId: string): Promise<boolean> {
+  private async handleNativeResolution(ev: CapturedResolutionEvent): Promise<void> {
+    if (!ev?.id) return;
+    await this.store.applyNativeResolution(ev);
+    if (this.activePopupDraftId === ev.id) {
+      const top = await this.modalCtrl.getTop();
+      if (top) {
+        await top.dismiss(null, ev.resolution === 'approved' ? 'saved' : 'dismiss');
+      }
+    }
+  }
+
+  async openDraftForConfirmation(draftId: string, openSplit = false): Promise<boolean> {
     if (this.isAndroid) {
-      await this.drainAndIngest();
+      await this.drainAndIngest({ suppressPendingLaunch: true });
+    }
+    if (this.activeEditorDraftId === draftId) {
+      return true;
     }
     const draft = this.store.pendingDrafts().find((d) => d.id === draftId);
     if (!draft) {
-      await this.router.navigateByUrl('/tabs/records');
+      await this.router.navigateByUrl(openSplit ? '/tabs/splits' : '/tabs/records');
       return false;
     }
-    await this.openDraftEditorModal(draft);
+    if (openSplit) {
+      await this.openDraftSplitModal(draft);
+    } else {
+      await this.openDraftEditorModal(draft);
+    }
     return true;
   }
 
@@ -390,9 +464,11 @@ export class AutoCaptureService {
       draftId: item.id,
       resolution: item.resolution ?? 'pending',
       categoryId: item.categoryId ? item.categoryId : undefined,
+      accountId: item.accountId ? item.accountId : undefined,
       amountMinor: item.amountMinor,
       type: item.type,
-      merchant: item.merchant
+      merchant: item.merchant,
+      note: item.note
     });
   }
 
@@ -433,18 +509,50 @@ export class AutoCaptureService {
   }
 
   private async openDraftEditorModal(draft: CapturedDraft): Promise<void> {
-    const top = await this.modalCtrl.getTop();
-    if (top) {
-      await top.dismiss();
+    if (this.activeEditorDraftId === draft.id) return;
+    this.activeEditorDraftId = draft.id;
+    try {
+      const top = await this.modalCtrl.getTop();
+      if (top) {
+        await top.dismiss();
+      }
+      const modal = await this.modalCtrl.create({
+        component: TransactionModalComponent,
+        componentProps: { presetDraft: draft }
+      });
+      await modal.present();
+      const { role } = await modal.onDidDismiss();
+      if (role === 'saved') {
+        await this.store.dismissDraft(draft.id, false);
+      }
+    } finally {
+      this.activeEditorDraftId = null;
     }
-    const modal = await this.modalCtrl.create({
-      component: TransactionModalComponent,
-      componentProps: { presetDraft: draft }
-    });
-    await modal.present();
-    const { role } = await modal.onDidDismiss();
-    if (role === 'saved') {
-      await this.store.dismissDraft(draft.id);
+  }
+
+  private async openDraftSplitModal(draft: CapturedDraft): Promise<void> {
+    if (this.activeEditorDraftId === draft.id) return;
+    this.activeEditorDraftId = draft.id;
+    try {
+      const top = await this.modalCtrl.getTop();
+      if (top) {
+        await top.dismiss();
+      }
+      const savedTx = await this.store.approveDraft(draft.id);
+      const modal = await this.modalCtrl.create({
+        component: SplitExpenseModalComponent,
+        componentProps: {
+          presetTitle: savedTx?.note || draft.note || draft.merchant,
+          presetAmountMinor: savedTx?.amountMinor ?? draft.amountMinor,
+          presetAccountId: savedTx?.accountId ?? draft.accountId,
+          presetCategoryId: savedTx?.categoryId ?? draft.categoryId,
+          linkedTransactionId: savedTx?.id ?? null
+        }
+      });
+      await modal.present();
+      await modal.onDidDismiss();
+    } finally {
+      this.activeEditorDraftId = null;
     }
   }
 }

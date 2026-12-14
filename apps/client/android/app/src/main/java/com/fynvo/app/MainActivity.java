@@ -8,6 +8,7 @@ import android.os.Bundle;
 import com.fynvo.app.capture.AutoCapturePlugin;
 import com.fynvo.app.capture.CaptureConfigStore;
 import com.fynvo.app.capture.ReceiptOcrHelper;
+import com.fynvo.app.device.FynvoDevicePlugin;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -19,6 +20,7 @@ public class MainActivity extends BridgeActivity {
             setIntent(normalizedTextIntent);
         }
         registerPlugin(AutoCapturePlugin.class);
+        registerPlugin(FynvoDevicePlugin.class);
         super.onCreate(savedInstanceState);
 
         if (normalizedTextIntent == null && isImageShareIntent(incoming)) {

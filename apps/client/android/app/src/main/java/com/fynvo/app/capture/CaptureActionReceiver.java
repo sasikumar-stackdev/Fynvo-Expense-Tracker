@@ -20,6 +20,8 @@ public class CaptureActionReceiver extends BroadcastReceiver {
 
         if (ACTION_SAVE.equals(intent.getAction())) {
             JSONObject saved = CaptureConfigStore.updateItemResolution(context, id, "approved", null);
+            AutoCapturePlugin.emitResolutionApplied(id, "approved", null);
+            CaptureOverlayService.dismissIfShowing(id);
             if (saved != null) {
                 WidgetDataStore.applyOptimisticCapture(
                     context,
@@ -37,6 +39,8 @@ public class CaptureActionReceiver extends BroadcastReceiver {
             CaptureNotificationHelper.cancelNotification(context, id);
         } else if (ACTION_DISMISS.equals(intent.getAction())) {
             CaptureConfigStore.updateItemResolution(context, id, "dismissed", null);
+            AutoCapturePlugin.emitResolutionApplied(id, "dismissed", null);
+            CaptureOverlayService.dismissIfShowing(id);
             WidgetDataStore.adjustPendingCount(context, -1);
             CaptureNotificationHelper.cancelNotification(context, id);
         }

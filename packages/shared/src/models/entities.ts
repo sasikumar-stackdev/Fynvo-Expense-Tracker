@@ -6,6 +6,7 @@ export type PeriodGranularity = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'cus
 export type RecurringFrequency = 'daily' | 'weekly' | 'monthly' | 'yearly';
 export type CaptureSource = 'notification' | 'recurring' | 'webhook' | 'csv';
 export type CaptureConfidence = 'high' | 'medium' | 'low';
+export type AutoBackupFrequency = 'off' | 'daily' | 'weekly' | 'monthly';
 
 export interface SyncableEntity {
   id: string;
@@ -66,6 +67,7 @@ export interface AppSettings {
   firstDayOfWeek: number; // 0 = Sunday, 1 = Monday
   passcodeHash: string | null;
   biometricEnabled: boolean;
+  deviceLockEnabled?: boolean;
   reminderEnabled: boolean;
   reminderTime: string; // HH:mm
   lastSyncAt: string | null;
@@ -73,6 +75,11 @@ export interface AppSettings {
   autoPostCaptured?: boolean;
   capturePopupEnabled?: boolean;
   defaultCaptureAccountId?: string | null;
+  autoBackupFrequency?: AutoBackupFrequency;
+  autoBackupMaxCopies?: number;
+  autoBackupFolderUri?: string | null;
+  autoBackupFolderLabel?: string;
+  lastAutoBackupAt?: string | null;
 }
 
 export interface RecurringRule extends SyncableEntity {

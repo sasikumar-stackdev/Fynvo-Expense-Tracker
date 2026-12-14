@@ -10,11 +10,13 @@ import {
   IonIcon,
   IonMenuButton,
   IonTitle,
+  IonToggle,
   IonToolbar,
   ModalController,
   ToastController
 } from '@ionic/angular/standalone';
-import { DEFAULT_CURRENCIES, ThemeMode } from '@fynvo/shared';
+import { AutoBackupFrequency, DEFAULT_CURRENCIES, ThemeMode } from '@fynvo/shared';
+import { AutoBackupService } from '../../core/auto-backup.service';
 import { AutoCaptureService } from '../../core/auto-capture.service';
 import { ExportService } from '../../core/export.service';
 import { FinanceStore } from '../../core/finance.store';
@@ -43,7 +45,8 @@ import { RecurringModalComponent } from '../recurring/recurring-modal.component'
     IonButton,
     IonIcon,
     IonContent,
-    IonCheckbox
+    IonCheckbox,
+    IonToggle
   ],
   template: `
     <ion-header>
@@ -152,6 +155,93 @@ import { RecurringModalComponent } from '../recurring/recurring-modal.component'
               Restore Backup
             </ion-button>
             <input #fileInput type="file" accept=".json,application/json,text/plain" hidden (change)="onFileSelected($event)" />
+          </div>
+
+          <div class="auto-backup-box">
+            <div class="subcard-head">
+              <strong>Scheduled Local Auto-Backups</strong>
+              <span class="mm-muted small-copy">
+                @if (store.settings().lastAutoBackupAt; as lastAt) {
+                  Last saved {{ lastAt | date:'medium' }}
+                } @else {
+                  No automatic backup saved yet
+                }
+              </span>
+            </div>
+
+            <div class="form-grid">
+              <label>Backup Frequency
+                <select
+                  class="mm-input"
+                  [ngModel]="autoBackup.frequency()"
+                  (ngModelChange)="onAutoBackupFrequencyChange($event)"
+                >
+                  <option value="off">Off (Manual only)</option>
+                  <option value="daily">Daily</option>
+                  <option value="weekly">Weekly (Recommended)</option>
+                  <option value="monthly">Monthly</option>
+                </select>
+              </label>
+
+              <label>Rolling Copies Kept
+                <select
+                  class="mm-input"
+                  [ngModel]="autoBackup.maxCopies()"
+                  (ngModelChange)="store.updateSettings({ autoBackupMaxCopies: +$event })"
+                >
+                  <option [value]="3">Keep 3 copies</option>
+                  <option [value]="5">Keep 5 copies</option>
+                  <option [value]="10">Keep 10 copies</option>
+                  <option [value]="20">Keep 20 copies</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="folder-row">
+              <div class="folder-info">
+                <ion-icon name="folder-open-outline"></ion-icon>
+                <div>
+                  <div class="capture-check-title">Backup Folder: {{ autoBackup.folderLabel() }}</div>
+                  <div class="mm-muted small-copy">
+                    @if (autoBackup.nextScheduledAt(); as nextAt) {
+                      Next check after {{ nextAt | date:'mediumDate' }}
+                    } @else {
+                      Automatic schedule paused
+                    }
+                  </div>
+                </div>
+              </div>
+              <div class="btn-row">
+                @if (autoBackup.isAndroidNative) {
+                  <ion-button size="small" fill="outline" (click)="pickBackupFolder()">
+                    Choose Folder
+                  </ion-button>
+                  @if (store.settings().autoBackupFolderUri) {
+                    <ion-button size="small" fill="clear" (click)="resetBackupFolder()">
+                      Use Default
+                    </ion-button>
+                  }
+                }
+                <ion-button size="small" [disabled]="autoBackup.running()" (click)="runAutoBackupNow()">
+                  {{ autoBackup.running() ? 'Saving...' : 'Back Up Now' }}
+                </ion-button>
+              </div>
+            </div>
+
+            @if (autoBackup.recentCopies().length > 0) {
+              <div class="copies-list">
+                @for (copy of autoBackup.recentCopies().slice(0, 3); track copy.filename) {
+                  <div class="copy-row">
+                    <span class="mm-muted small-copy">
+                      {{ copy.createdAt | date:'medium' }}
+                    </span>
+                    <ion-button size="small" fill="clear" (click)="restoreAutoCopy(copy.filename)">
+                      Restore
+                    </ion-button>
+                  </div>
+                }
+              </div>
+            }
           </div>
         </section>
 
@@ -263,27 +353,33 @@ import { RecurringModalComponent } from '../recurring/recurring-modal.component'
           </div>
         </section>
 
-        <!-- Security / Passcode -->
+        <!-- Security / Native App Lock -->
         <section class="settings-card mm-card">
-          <h3><ion-icon name="lock-closed-outline"></ion-icon> Passcode Security</h3>
-          @if (pinService.hasPasscode()) {
-            <p class="mm-amount-income">4-digit passcode lock is enabled.</p>
+          <h3><ion-icon name="shield-checkmark-outline"></ion-icon> App Lock (Native Phone Security)</h3>
+          <div class="capture-check-row" (click)="toggleDeviceLock(!pinService.deviceLockEnabled())">
+            <ion-toggle
+              aria-label="Protect Fynvo with Phone Biometrics or Screen Lock"
+              [checked]="pinService.deviceLockEnabled()"
+              (ionChange)="onDeviceLockToggleEvent($event.detail.checked)"
+              (click)="$event.stopPropagation()"
+            ></ion-toggle>
+            <div class="capture-check-copy">
+              <div class="capture-check-title">Unlock with Fingerprint, Face, or Phone Screen Lock</div>
+              <div class="mm-muted capture-check-sub">
+                @if (!pinService.isAndroidNative) {
+                  Uses your Android phone's built-in BiometricPrompt &amp; screen lock (no custom Fynvo PIN to forget)
+                } @else if (pinService.deviceCredentialSupported()) {
+                  Uses your phone's own security so you never get locked out by a forgotten PIN
+                } @else {
+                  Set up a fingerprint, face unlock, or screen lock in Android Settings to enable this
+                }
+              </div>
+            </div>
+          </div>
+
+          @if (pinService.deviceLockEnabled() && pinService.isAndroidNative && pinService.deviceCredentialSupported()) {
             <div class="btn-row">
               <ion-button fill="outline" (click)="pinService.lockNow()">Lock Now</ion-button>
-              <ion-button fill="outline" color="danger" (click)="disablePin()">Disable Passcode</ion-button>
-            </div>
-          } @else {
-            <div class="pin-setup-row">
-              <input
-                type="password"
-                maxlength="4"
-                inputmode="numeric"
-                class="mm-input"
-                placeholder="Enter 4-digit PIN"
-                [ngModel]="newPin()"
-                (ngModelChange)="newPin.set($event)"
-              />
-              <ion-button [disabled]="newPin().length !== 4" (click)="enablePin()">Enable Passcode</ion-button>
             </div>
           }
         </section>
@@ -516,12 +612,62 @@ import { RecurringModalComponent } from '../recurring/recurring-modal.component'
       background: var(--mm-bg);
       word-break: break-all;
     }
+    .auto-backup-box {
+      margin-top: 4px;
+      padding: 12px;
+      border-radius: 12px;
+      border: 1px solid var(--mm-border);
+      background: var(--mm-surface-elevated);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .subcard-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .small-copy {
+      font-size: 12px;
+    }
+    .folder-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .folder-info {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .folder-info ion-icon {
+      font-size: 20px;
+      color: var(--ion-color-primary);
+    }
+    .copies-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      border-top: 1px dashed var(--mm-border);
+      padding-top: 6px;
+    }
+    .copy-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+    }
   `]
 })
 export class SettingsPage {
   private readonly toastCtrl = inject(ToastController);
   private readonly modalCtrl = inject(ModalController);
   readonly store = inject(FinanceStore);
+  readonly autoBackup = inject(AutoBackupService);
   readonly autoCapture = inject(AutoCaptureService);
   readonly exportService = inject(ExportService);
   readonly pinService = inject(PinService);
@@ -530,7 +676,6 @@ export class SettingsPage {
   readonly currencies = DEFAULT_CURRENCIES;
   readonly accentPresets = ACCENT_PRESETS;
 
-  readonly newPin = signal('');
   readonly sampleAlertText = signal('Paid ₹245 to Swiggy via GPay');
   /* MongoDB Cloud Sync auth signals (commented out in Settings UI)
   readonly authMode = signal<'login' | 'register'>('login');
@@ -598,19 +743,60 @@ export class SettingsPage {
     }
   }
 
-  async enablePin(): Promise<void> {
-    if (!/^\d{4}$/.test(this.newPin())) {
-      await this.notify('Please enter a 4-digit numeric PIN.');
-      return;
-    }
-    await this.pinService.setPasscode(this.newPin());
-    this.newPin.set('');
-    await this.notify('Passcode lock enabled.');
+  async onDeviceLockToggleEvent(checked: boolean): Promise<void> {
+    if (checked === this.pinService.deviceLockEnabled()) return;
+    await this.toggleDeviceLock(checked);
   }
 
-  async disablePin(): Promise<void> {
-    await this.pinService.clearPasscode();
-    await this.notify('Passcode lock disabled.');
+  async toggleDeviceLock(nextEnabled: boolean): Promise<void> {
+    const res = await this.pinService.setDeviceLockEnabled(nextEnabled);
+    if (!res.ok) {
+      await this.notify(res.error || 'Could not update native phone lock.');
+      return;
+    }
+    await this.notify(
+      nextEnabled
+        ? 'Native Phone App Lock enabled.'
+        : 'Native Phone App Lock disabled.'
+    );
+  }
+
+  async onAutoBackupFrequencyChange(freq: string): Promise<void> {
+    const valid: AutoBackupFrequency =
+      freq === 'off' || freq === 'daily' || freq === 'monthly' ? freq : 'weekly';
+    await this.store.updateSettings({ autoBackupFrequency: valid });
+  }
+
+  async pickBackupFolder(): Promise<void> {
+    const res = await this.autoBackup.pickAndroidBackupFolder();
+    if (res.picked) {
+      await this.notify(`Auto-backup folder set to ${res.label}.`);
+    }
+  }
+
+  async resetBackupFolder(): Promise<void> {
+    await this.autoBackup.resetDefaultFolder();
+    await this.notify('Auto-backup folder reset to Documents/Fynvo Backups.');
+  }
+
+  async runAutoBackupNow(): Promise<void> {
+    const res = await this.autoBackup.performBackup();
+    if (res.saved) {
+      await this.notify(`Backup saved to ${res.location} (${res.keptCopies} rolling copy/copies).`);
+    } else {
+      await this.notify(res.error || 'Auto-backup failed.');
+    }
+  }
+
+  async restoreAutoCopy(filename: string): Promise<void> {
+    try {
+      const restored = await this.autoBackup.restoreCopy(filename);
+      if (restored) {
+        await this.notify('Auto-backup snapshot restored.');
+      }
+    } catch (err) {
+      await this.notify(err instanceof Error ? err.message : 'Restore failed');
+    }
   }
 
   /* MongoDB Cloud Sync handlers (commented out in Settings UI)

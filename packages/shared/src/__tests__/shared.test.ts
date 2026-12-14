@@ -25,7 +25,16 @@ import {
   extractLearnPattern,
   matchMerchantRule
 } from '../utils/merchant-rules.js';
-import { Category, MerchantRule, SplitExpense } from '../models/entities.js';
+import {
+  clampBackupMaxCopies,
+  getNextAutoBackupDate,
+  isAutoBackupDue
+} from '../utils/backup-schedule.js';
+import {
+  migrateLegacySettings,
+  normalizeBackupPayloadForRestore
+} from '../utils/migration.js';
+import { AppSettings, BackupPayload, Category, MerchantRule, SplitExpense } from '../models/entities.js';
 
 describe('calculator', () => {
   it('evaluates basic arithmetic with operator precedence', () => {
@@ -294,5 +303,111 @@ describe('merchant clean name formatter & rule matching', () => {
     const matched = matchMerchantRule('UPI/43412/PAYTMQR28X/RAJU TEA', rules);
     assert.equal(matched?.id, 'r2');
     assert.equal(matched?.cleanName, 'Raju Chai');
+  });
+});
+
+describe('scheduled local auto-backup helpers', () => {
+  it('computes daily, weekly, monthly, and off schedules plus retention bounds', () => {
+    const now = new Date('2026-12-11T10:00:00.000Z');
+    const threeDaysAgo = '2026-12-08T10:00:00.000Z';
+    const eightDaysAgo = '2026-12-03T10:00:00.000Z';
+
+    assert.equal(isAutoBackupDue('off', null, now), false);
+    assert.equal(isAutoBackupDue('weekly', null, now), true);
+    assert.equal(isAutoBackupDue('weekly', threeDaysAgo, now), false);
+    assert.equal(isAutoBackupDue('weekly', eightDaysAgo, now), true);
+    assert.equal(isAutoBackupDue('daily', threeDaysAgo, now), true);
+    assert.equal(isAutoBackupDue('monthly', eightDaysAgo, now), false);
+
+    const next = getNextAutoBackupDate('weekly', threeDaysAgo, now);
+    assert.equal(next?.toISOString().slice(0, 10), '2026-12-15');
+
+    assert.equal(clampBackupMaxCopies(undefined), 5);
+    assert.equal(clampBackupMaxCopies(0), 1);
+    assert.equal(clampBackupMaxCopies(99), 30);
+    assert.equal(clampBackupMaxCopies(10), 10);
+  });
+});
+
+describe('v1.0 -> v2.0 upgrade migration compatibility', () => {
+  it('migrates legacy 4-digit passcode settings to native device lock and restores v1.0 backups cleanly', () => {
+    const defaults: AppSettings = {
+      currencyCode: 'INR',
+      currencySymbol: '₹',
+      currencyPosition: 'prefix',
+      decimalPlaces: 2,
+      themeMode: 'system',
+      accentColor: '#1b6b46',
+      firstDayOfMonth: 1,
+      firstDayOfWeek: 1,
+      passcodeHash: null,
+      biometricEnabled: false,
+      deviceLockEnabled: false,
+      reminderEnabled: false,
+      reminderTime: '20:00',
+      lastSyncAt: null,
+      autoBackupFrequency: 'weekly',
+      autoBackupMaxCopies: 5,
+      autoBackupFolderLabel: 'Documents/Fynvo Backups',
+      lastAutoBackupAt: null
+    };
+
+    const migrated = migrateLegacySettings(
+      { currencyCode: 'USD', currencySymbol: '$', passcodeHash: 'legacy-sha256-hash' },
+      defaults
+    );
+    assert.equal(migrated.deviceLockEnabled, true);
+    assert.equal(migrated.biometricEnabled, true);
+    assert.equal(migrated.passcodeHash, null);
+    assert.equal(migrated.autoBackupFrequency, 'weekly');
+    assert.equal(migrated.autoBackupMaxCopies, 5);
+
+    const v1Backup: BackupPayload = {
+      version: 1,
+      exportedAt: '2026-10-01T00:00:00.000Z',
+      settings: {
+        ...defaults,
+        passcodeHash: 'legacy-hash',
+        biometricEnabled: false,
+        deviceLockEnabled: undefined
+      },
+      accounts: [
+        {
+          id: 'acc-1',
+          name: 'Cash',
+          icon: 'cash-outline',
+          color: '#2e7d32',
+          initialBalanceMinor: 50000,
+          includeInTotal: true,
+          sortOrder: 1,
+          updatedAt: '2026-10-01T00:00:00.000Z',
+          deletedAt: null
+        }
+      ],
+      categories: [],
+      transactions: [
+        {
+          id: 'tx-1',
+          type: 'expense',
+          amountMinor: 2500,
+          accountId: 'acc-1',
+          toAccountId: null,
+          categoryId: null,
+          note: 'Tea',
+          occurredAt: '2026-10-01T10:00:00.000Z',
+          updatedAt: '2026-10-01T10:00:00.000Z',
+          deletedAt: null
+        }
+      ],
+      budgets: []
+    };
+
+    const normalized = normalizeBackupPayloadForRestore(v1Backup, defaults);
+    assert.equal(normalized.settings.deviceLockEnabled, true);
+    assert.equal(normalized.splitMembers.length, 1);
+    assert.equal(normalized.splitMembers[0]!.isSelf, true);
+    assert.equal(normalized.splitGroups.length, 0);
+    assert.equal(normalized.splitExpenses.length, 0);
+    assert.equal(normalized.merchantRules.length, 0);
   });
 });

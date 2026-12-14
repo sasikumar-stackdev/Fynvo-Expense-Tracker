@@ -1,15 +1,21 @@
 import { TestBed } from '@angular/core/testing';
+import { AutoBackupService } from './auto-backup.service';
 import { FinanceStore } from './finance.store';
 import { ImportService } from './import.service';
+import { PinService } from './pin.service';
 
 describe('FinanceStore & Automation', () => {
   let store: FinanceStore;
   let importService: ImportService;
+  let autoBackup: AutoBackupService;
+  let pinService: PinService;
 
   beforeEach(async () => {
     TestBed.configureTestingModule({});
     store = TestBed.inject(FinanceStore);
     importService = TestBed.inject(ImportService);
+    autoBackup = TestBed.inject(AutoBackupService);
+    pinService = TestBed.inject(PinService);
     await store.init();
   });
 
@@ -322,5 +328,143 @@ describe('FinanceStore & Automation', () => {
     } finally {
       await store.updateSettings({ autoPostCaptured: prevAutoPost });
     }
+  });
+
+  it('runs configurable rolling local auto-backups and preserves v1.0 upgrade compatibility on restore', async () => {
+    const prevFreq = store.settings().autoBackupFrequency;
+    const prevCopies = store.settings().autoBackupMaxCopies;
+    const preRestorePayload = store.createBackupPayload();
+    try {
+      await store.updateSettings({ autoBackupFrequency: 'daily', autoBackupMaxCopies: 2 });
+
+      const t1 = new Date('2026-12-01T10:00:00.000Z');
+      const t2 = new Date('2026-12-02T10:00:00.000Z');
+      const t3 = new Date('2026-12-03T10:00:00.000Z');
+
+      const r1 = await autoBackup.performBackup(t1);
+      const r2 = await autoBackup.performBackup(t2);
+      const r3 = await autoBackup.performBackup(t3);
+
+      expect(r1.saved).toBeTrue();
+      expect(r2.saved).toBeTrue();
+      expect(r3.saved).toBeTrue();
+      expect(autoBackup.recentCopies().length).toBeLessThanOrEqual(2);
+      expect(store.settings().lastAutoBackupAt).toBe(t3.toISOString());
+
+      // Restore a v1.0 backup (no splits, no merchantRules, legacy passcodeHash set)
+      const v1Backup = {
+        version: 1,
+        exportedAt: '2026-10-01T00:00:00.000Z',
+        settings: {
+          ...store.settings(),
+          passcodeHash: 'legacy-v1-pin-hash',
+          biometricEnabled: false,
+          deviceLockEnabled: undefined
+        },
+        accounts: store.activeAccounts(),
+        categories: store.activeCategories(),
+        transactions: store.activeTransactions(),
+        budgets: store.activeBudgets()
+      };
+      await store.restoreBackupPayload(v1Backup);
+
+      expect(store.settings().deviceLockEnabled).toBeTrue();
+      expect(store.settings().passcodeHash).toBeNull();
+      expect(store.selfSplitMember()).toBeTruthy();
+      expect(pinService.deviceLockEnabled()).toBeTrue();
+      // On non-Android web test runner without native BiometricPrompt, evaluateStartupLock keeps unlocked safely
+      pinService.evaluateStartupLock();
+      expect(pinService.isLocked()).toBeFalse();
+    } finally {
+      await store.restoreBackupPayload(preRestorePayload);
+      await store.updateSettings({
+        deviceLockEnabled: false,
+        biometricEnabled: false,
+        passcodeHash: null,
+        autoBackupFrequency: prevFreq ?? 'weekly',
+        autoBackupMaxCopies: prevCopies ?? 5
+      });
+    }
+  });
+
+  it('clears already-drained Pending Auto-Captured drafts when native Save or Dismiss resolution arrives and ignores dismissed duplicates', async () => {
+    await store.updateSettings({ autoPostCaptured: false });
+    const base = Math.floor(Math.random() * 1000) + 8100;
+
+    // 1. Draft ingested as pending (queue drained early), then user taps Dismiss on overlay/notification
+    const d1 = await store.ingestCapturedTextDetailed(
+      `Paid ₹${base}.00 to Fattoush via GPay`,
+      'notification',
+      new Date().toISOString(),
+      { draftId: 'overlay-dismiss-1', resolution: 'pending' }
+    );
+    expect(d1.status).toBe('draft');
+    expect(store.pendingDrafts().some((d) => d.id === 'overlay-dismiss-1')).toBeTrue();
+
+    const appliedDismiss = await store.applyNativeResolution({
+      id: 'overlay-dismiss-1',
+      resolution: 'dismissed'
+    });
+    expect(appliedDismiss).toBeTrue();
+    expect(store.pendingDrafts().some((d) => d.id === 'overlay-dismiss-1')).toBeFalse();
+
+    // Duplicate re-post of the dismissed alert should be ignored cleanly
+    const rePosted = await store.ingestCapturedTextDetailed(
+      `Paid ₹${base}.00 to Fattoush via GPay`,
+      'notification'
+    );
+    expect(rePosted.status).toBe('ignored');
+
+    // 2. Draft ingested as pending, then user edits payee, account, type, and category inside overlay before Save
+    const d2 = await store.ingestCapturedTextDetailed(
+      `Paid ₹${base + 5}.00 to ZOMATOORDER via GPay`,
+      'notification',
+      new Date().toISOString(),
+      { draftId: 'overlay-approve-1', resolution: 'pending' }
+    );
+    expect(d2.status).toBe('draft');
+    const targetCat = store.incomeCategories()[0]!.id;
+    const targetAcc = store.activeAccounts()[1]?.id ?? store.activeAccounts()[0]!.id;
+
+    const appliedApprove = await store.applyNativeResolution({
+      id: 'overlay-approve-1',
+      resolution: 'approved',
+      categoryId: targetCat,
+      accountId: targetAcc,
+      type: 'income',
+      note: 'Zomato Cashback'
+    });
+    expect(appliedApprove).toBeTrue();
+    expect(store.pendingDrafts().some((d) => d.id === 'overlay-approve-1')).toBeFalse();
+    const savedTx = store.activeTransactions().find((t) => t.amountMinor === (base + 5) * 100);
+    expect(savedTx).toBeTruthy();
+    expect(savedTx!.type).toBe('income');
+    expect(savedTx!.note).toBe('Zomato Cashback');
+    expect(savedTx!.categoryId).toBe(targetCat);
+    expect(savedTx!.accountId).toBe(targetAcc);
+    // Also verify popup edit automatically learned a merchant rule for Zomatoorder -> Zomato Cashback
+    expect(
+      store.activeMerchantRules().some((r) => r.cleanName === 'Zomato Cashback')
+    ).toBeTrue();
+
+    // 3. Cross-app alert dedupe: slow HDFC SMS for the same ₹(base + 10) expense within 2 minutes is ignored as duplicate
+    const gpayExp = await store.ingestCapturedTextDetailed(
+      `Paid ₹${base + 10}.00 to Fattoush via GPay`,
+      'notification',
+      new Date().toISOString(),
+      { draftId: 'overlay-approve-2', resolution: 'pending' }
+    );
+    expect(gpayExp.status).toBe('draft');
+    await store.applyNativeResolution({
+      id: 'overlay-approve-2',
+      resolution: 'approved'
+    });
+
+    const hdfcCopy = await store.ingestCapturedTextDetailed(
+      `Sent Rs.${base + 10}.00\nFrom HDFC Bank A/C *6026\nTo FATTOUSH RESTAURANT AND G`,
+      'notification',
+      new Date(Date.now() + 45_000).toISOString()
+    );
+    expect(hdfcCopy.status).toBe('duplicate');
   });
 });

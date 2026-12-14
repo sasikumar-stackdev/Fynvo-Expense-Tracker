@@ -26,6 +26,8 @@ import {
   matchCategoryForText,
   matchMerchantRule,
   MerchantRule,
+  migrateLegacySettings,
+  normalizeBackupPayloadForRestore,
   normalizeLineItems,
   parseTransactionText,
   PeriodGranularity,
@@ -415,8 +417,8 @@ export class FinanceStore {
       await this.storage.putOne('split_members', selfMember);
     }
 
-    const finalSettings = { ...createDefaultSettings(), ...savedSettings };
-    if (!savedSettings) {
+    const finalSettings = migrateLegacySettings(savedSettings, createDefaultSettings());
+    if (!savedSettings || Boolean(savedSettings.passcodeHash && finalSettings.deviceLockEnabled)) {
       await this.storage.saveSettings(finalSettings);
     }
 
@@ -749,7 +751,31 @@ export class FinanceStore {
     transaction?: Transaction;
   }> {
     if (options?.resolution === 'dismissed') {
+      if (options.draftId) {
+        await this.dismissDraft(options.draftId);
+      }
+      const dismissCheck = parseTransactionText(rawText, {
+        decimalPlaces: this._settings().decimalPlaces,
+        occurredAtIso,
+        allowBareReceiptAmount: options?.allowBareReceiptAmount
+      });
+      if (dismissCheck) {
+        this.rememberDismissedHash(dismissCheck.dedupeHash);
+      }
       return { status: 'ignored' };
+    }
+
+    if (options?.resolution === 'approved' && options.draftId) {
+      const existingPending = this._capturedDrafts().find((d) => d.id === options.draftId);
+      if (existingPending) {
+        const tx = await this.approveDraft(existingPending.id, {
+          categoryId: options.categoryId,
+          accountId: options.accountId ?? undefined,
+          type: options.type,
+          note: options.note
+        });
+        return tx ? { status: 'saved', transaction: tx } : { status: 'ignored' };
+      }
     }
 
     const parsedFromText = parseTransactionText(rawText, {
@@ -757,7 +783,7 @@ export class FinanceStore {
       occurredAtIso,
       allowBareReceiptAmount: options?.allowBareReceiptAmount
     });
-    const parsed =
+    const baseParsed =
       parsedFromText ??
       (options?.resolution === 'approved' && (options.amountMinor ?? 0) > 0
         ? {
@@ -775,9 +801,39 @@ export class FinanceStore {
           )
         }
         : null);
-    if (!parsed) return { status: 'ignored' };
+    if (!baseParsed) return { status: 'ignored' };
+
+    const parsed = options?.type && options.type !== 'transfer'
+      ? { ...baseParsed, type: options.type }
+      : baseParsed;
+
+    if (this.hasRecentDismissedHash(parsed.dedupeHash)) {
+      return { status: 'ignored' };
+    }
+
+    if (
+      source === 'notification' &&
+      options?.resolution !== 'approved' &&
+      this.hasRecentCrossAppDuplicate(parsed.type, parsed.amountMinor, occurredAtIso, options?.draftId)
+    ) {
+      return { status: 'duplicate' };
+    }
 
     if (this.hasDuplicateHash(parsed.dedupeHash)) {
+      if (options?.resolution === 'approved') {
+        const matchingDraft = this._capturedDrafts().find(
+          (d) => d.id === options.draftId || d.dedupeHash === parsed.dedupeHash
+        );
+        if (matchingDraft) {
+          const tx = await this.approveDraft(matchingDraft.id, {
+            categoryId: options.categoryId,
+            accountId: options.accountId ?? undefined,
+            type: options.type,
+            note: options.note
+          });
+          return tx ? { status: 'saved', transaction: tx } : { status: 'duplicate' };
+        }
+      }
       return { status: 'duplicate' };
     }
 
@@ -815,9 +871,12 @@ export class FinanceStore {
       options?.categoryId !== undefined ? options.categoryId : (matchedCategory?.id ?? null);
     if (!account) return { status: 'ignored' };
 
+    const fallbackCleanNote = parsed.note.replace(/\s*\(Auto-captured\)\s*/gi, '').trim();
     const defaultFormattedNote =
       matchedRule?.cleanName ||
-      (cleanedMerchant ? `${cleanedMerchant} (Auto-captured)` : parsed.note);
+      cleanedMerchant ||
+      fallbackCleanNote ||
+      parsed.note;
     const finalNote = options?.note?.trim() || defaultFormattedNote;
 
     if (
@@ -863,27 +922,73 @@ export class FinanceStore {
     return { status: 'draft', draft };
   }
 
-  async approveDraft(draftId: string): Promise<Transaction | null> {
+  async approveDraft(
+    draftId: string,
+    overrides?:
+      | string
+      | null
+      | {
+          categoryId?: string | null;
+          accountId?: string;
+          type?: TransactionType;
+          note?: string;
+        }
+  ): Promise<Transaction | null> {
     const draft = this._capturedDrafts().find((d) => d.id === draftId);
     if (!draft) return null;
 
+    const patch =
+      typeof overrides === 'object' && overrides !== null
+        ? overrides
+        : { categoryId: overrides };
+
+    const defaultNote =
+      draft.note.replace(/\s*\(Auto-captured\)\s*/gi, '').trim() ||
+      cleanMerchantName(draft.merchant) ||
+      draft.note;
+    const cleanNote = patch.note?.trim() || defaultNote;
+    const finalType = patch.type ?? draft.type;
+    const finalAccountId = patch.accountId || draft.accountId;
+    const finalCategoryId =
+      patch.categoryId !== undefined && patch.categoryId !== null
+        ? patch.categoryId
+        : draft.categoryId;
+
     const tx = await this.saveTransaction({
-      type: draft.type,
+      type: finalType,
       amountMinor: draft.amountMinor,
-      accountId: draft.accountId,
+      accountId: finalAccountId,
       toAccountId: draft.toAccountId,
-      categoryId: draft.categoryId,
-      note: draft.note,
+      categoryId: finalType === 'transfer' ? null : finalCategoryId,
+      note: cleanNote,
       occurredAt: draft.occurredAt
     });
-    const matchedRule = matchMerchantRule(
-      `${draft.rawText} ${draft.merchant} ${draft.note}`,
+
+    const userCorrectedInPopup =
+      finalType !== 'transfer' &&
+      (cleanNote !== defaultNote ||
+        finalCategoryId !== draft.categoryId ||
+        finalAccountId !== draft.accountId);
+
+    let matchedRule = matchMerchantRule(
+      `${draft.rawText} ${draft.merchant} ${cleanNote}`,
       this.activeMerchantRules()
     );
+    if (userCorrectedInPopup) {
+      const learned = await this.learnMerchantRuleFromCorrection({
+        rawSource: draft.rawText || draft.merchant || defaultNote,
+        cleanName: cleanNote,
+        categoryId: finalCategoryId,
+        accountId: finalAccountId
+      });
+      if (learned) {
+        matchedRule = learned;
+      }
+    }
     if (matchedRule) {
       await this.recordRuleMatchAndAutoSplit(tx, matchedRule);
     }
-    await this.dismissDraft(draftId);
+    await this.dismissDraft(draftId, false);
     return tx;
   }
 
@@ -895,9 +1000,54 @@ export class FinanceStore {
     return drafts.length;
   }
 
-  async dismissDraft(draftId: string): Promise<void> {
+  async dismissDraft(draftId: string, rememberDismissed = true): Promise<void> {
+    const draft = this._capturedDrafts().find((d) => d.id === draftId);
+    if (rememberDismissed && draft) {
+      if (draft.dedupeHash) {
+        this.rememberDismissedHash(draft.dedupeHash);
+      }
+      this.rememberDismissedAmount(draft.type, draft.amountMinor, draft.occurredAt);
+    }
     await this.storage.deleteOne('captured_drafts', draftId);
     this._capturedDrafts.update((list) => list.filter((d) => d.id !== draftId));
+  }
+
+  async applyNativeResolution(res: {
+    id: string;
+    resolution: 'approved' | 'dismissed' | 'pending';
+    categoryId?: string;
+    accountId?: string;
+    type?: TransactionType;
+    note?: string;
+  }): Promise<boolean> {
+    const draft = this._capturedDrafts().find((d) => d.id === res.id);
+    if (!draft) return false;
+    if (res.resolution === 'dismissed') {
+      await this.dismissDraft(draft.id, true);
+      return true;
+    }
+    if (res.resolution === 'pending') {
+      const updatedDraft: CapturedDraft = {
+        ...draft,
+        ...(res.type ? { type: res.type } : {}),
+        ...(res.accountId ? { accountId: res.accountId } : {}),
+        ...(res.categoryId !== undefined ? { categoryId: res.categoryId || draft.categoryId } : {}),
+        ...(res.note?.trim() ? { note: res.note.trim(), merchant: res.note.trim() } : {})
+      };
+      await this.storage.putOne('captured_drafts', updatedDraft);
+      this._capturedDrafts.update((list) => upsertItem(list, updatedDraft));
+      return true;
+    }
+    if (res.resolution === 'approved') {
+      const tx = await this.approveDraft(draft.id, {
+        categoryId: res.categoryId || undefined,
+        accountId: res.accountId || undefined,
+        type: res.type,
+        note: res.note
+      });
+      return Boolean(tx);
+    }
+    return false;
   }
 
   async importBatchTransactions(
@@ -947,13 +1097,119 @@ export class FinanceStore {
     return { imported: toSave.length, skippedDuplicates };
   }
 
+  private hasRecentCrossAppDuplicate(
+    type: TransactionType,
+    amountMinor: number,
+    occurredAtIso: string,
+    currentDraftId?: string
+  ): boolean {
+    const targetMs = new Date(occurredAtIso).getTime();
+    if (!Number.isFinite(targetMs) || amountMinor <= 0) return false;
+    const windowMs = 2 * 60 * 1000;
+
+    if (
+      this._capturedDrafts().some(
+        (d) =>
+          d.id !== currentDraftId &&
+          d.type === type &&
+          d.amountMinor === amountMinor &&
+          Math.abs(new Date(d.occurredAt).getTime() - targetMs) <= windowMs
+      )
+    ) {
+      return true;
+    }
+
+    if (
+      this.activeTransactions().some(
+        (t) =>
+          t.type === type &&
+          t.amountMinor === amountMinor &&
+          Math.abs(new Date(t.occurredAt).getTime() - targetMs) <= windowMs
+      )
+    ) {
+      return true;
+    }
+
+    return this.hasRecentDismissedAmount(type, amountMinor, targetMs);
+  }
+
+  private rememberDismissedAmount(type: TransactionType, amountMinor: number, occurredAtIso: string): void {
+    if (typeof localStorage === 'undefined' || amountMinor <= 0) return;
+    try {
+      const key = 'fynvo_dismissed_capture_amounts';
+      const now = Date.now();
+      const ttlMs = 2 * 60 * 1000;
+      const parsed = JSON.parse(localStorage.getItem(key) || '{}') as Record<string, number>;
+      const pruned: Record<string, number> = {};
+      for (const [k, ts] of Object.entries(parsed)) {
+        if (typeof ts === 'number' && now - ts < ttlMs) pruned[k] = ts;
+      }
+      const occurredMs = new Date(occurredAtIso).getTime();
+      pruned[`${type}|${amountMinor}`] = Number.isFinite(occurredMs) ? occurredMs : now;
+      localStorage.setItem(key, JSON.stringify(pruned));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private hasRecentDismissedAmount(type: TransactionType, amountMinor: number, targetMs: number): boolean {
+    if (typeof localStorage === 'undefined') return false;
+    try {
+      const parsed = JSON.parse(
+        localStorage.getItem('fynvo_dismissed_capture_amounts') || '{}'
+      ) as Record<string, number>;
+      const ts = parsed[`${type}|${amountMinor}`];
+      return typeof ts === 'number' && Math.abs(targetMs - ts) <= 2 * 60 * 1000;
+    } catch {
+      return false;
+    }
+  }
+
   private hasDuplicateHash(hash: string): boolean {
     if (this._capturedDrafts().some((d) => d.dedupeHash === hash)) {
       return true;
     }
     return this.activeTransactions().some(
-      (t) => computeDedupeHash(t.type, t.amountMinor, t.note, t.occurredAt) === hash
+      (t) =>
+        computeDedupeHash(
+          t.type,
+          t.amountMinor,
+          t.note.replace(/\s*\(Auto-captured\)\s*/gi, '').trim(),
+          t.occurredAt
+        ) === hash ||
+        computeDedupeHash(t.type, t.amountMinor, t.note, t.occurredAt) === hash
     );
+  }
+
+  private rememberDismissedHash(hash: string): void {
+    if (!hash || typeof localStorage === 'undefined') return;
+    try {
+      const key = 'fynvo_dismissed_capture_hashes';
+      const now = Date.now();
+      const ttlMs = 24 * 60 * 60 * 1000;
+      const parsed = JSON.parse(localStorage.getItem(key) || '{}') as Record<string, number>;
+      const pruned: Record<string, number> = {};
+      for (const [k, ts] of Object.entries(parsed)) {
+        if (typeof ts === 'number' && now - ts < ttlMs) pruned[k] = ts;
+      }
+      pruned[hash] = now;
+      localStorage.setItem(key, JSON.stringify(pruned));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  private hasRecentDismissedHash(hash: string): boolean {
+    if (!hash || typeof localStorage === 'undefined') return false;
+    try {
+      const parsed = JSON.parse(
+        localStorage.getItem('fynvo_dismissed_capture_hashes') || '{}'
+      ) as Record<string, number>;
+      const ts = parsed[hash];
+      return typeof ts === 'number' && Date.now() - ts < 24 * 60 * 60 * 1000;
+    } catch {
+      return false;
+    }
   }
 
   async saveAccount(input: {
@@ -1059,7 +1315,7 @@ export class FinanceStore {
 
   createBackupPayload(): BackupPayload {
     return {
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       settings: this._settings(),
       accounts: this._accounts(),
@@ -1075,48 +1331,33 @@ export class FinanceStore {
   }
 
   async restoreBackupPayload(payload: BackupPayload): Promise<void> {
-    const nowIso = new Date().toISOString();
-    const settings: AppSettings = { ...createDefaultSettings(), ...payload.settings };
-    let restoredMembers = payload.splitMembers ?? [];
-    if (!restoredMembers.some((m) => !m.deletedAt && m.isSelf)) {
-      restoredMembers = [
-        {
-          id: 'member-self',
-          name: 'You',
-          isSelf: true,
-          sortOrder: 0,
-          updatedAt: nowIso,
-          deletedAt: null
-        },
-        ...restoredMembers
-      ];
-    }
+    const normalized = normalizeBackupPayloadForRestore(payload, createDefaultSettings());
 
     await this.storage.replaceAllData({
-      accounts: payload.accounts ?? [],
-      categories: payload.categories ?? [],
-      transactions: payload.transactions ?? [],
-      budgets: payload.budgets ?? [],
-      recurringRules: payload.recurringRules ?? [],
+      accounts: normalized.accounts,
+      categories: normalized.categories,
+      transactions: normalized.transactions,
+      budgets: normalized.budgets,
+      recurringRules: normalized.recurringRules,
       capturedDrafts: [],
-      splitMembers: restoredMembers,
-      splitGroups: payload.splitGroups ?? [],
-      splitExpenses: payload.splitExpenses ?? [],
-      merchantRules: payload.merchantRules ?? [],
-      settings
+      splitMembers: normalized.splitMembers,
+      splitGroups: normalized.splitGroups,
+      splitExpenses: normalized.splitExpenses,
+      merchantRules: normalized.merchantRules,
+      settings: normalized.settings
     });
-    this._accounts.set(payload.accounts ?? []);
-    this._categories.set(payload.categories ?? []);
-    this._transactions.set(payload.transactions ?? []);
-    this._budgets.set(payload.budgets ?? []);
-    this._recurringRules.set(payload.recurringRules ?? []);
+    this._accounts.set(normalized.accounts);
+    this._categories.set(normalized.categories);
+    this._transactions.set(normalized.transactions);
+    this._budgets.set(normalized.budgets);
+    this._recurringRules.set(normalized.recurringRules);
     this._capturedDrafts.set([]);
-    this._splitMembers.set(restoredMembers);
-    this._splitGroups.set(payload.splitGroups ?? []);
-    this._splitExpenses.set(payload.splitExpenses ?? []);
-    this._merchantRules.set(payload.merchantRules ?? []);
-    this._settings.set(settings);
-    this.theme.applyMode(settings.themeMode, settings.accentColor);
+    this._splitMembers.set(normalized.splitMembers);
+    this._splitGroups.set(normalized.splitGroups);
+    this._splitExpenses.set(normalized.splitExpenses);
+    this._merchantRules.set(normalized.merchantRules);
+    this._settings.set(normalized.settings);
+    this.theme.applyMode(normalized.settings.themeMode, normalized.settings.accentColor);
   }
 
   async saveMerchantRule(input: {

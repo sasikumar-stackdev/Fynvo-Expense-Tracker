@@ -15,10 +15,14 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -153,7 +157,8 @@ public class CaptureOverlayService extends Service {
             }
 
             activeStopCallback = onStop;
-            activeCaptureId = item.optString("id");
+            final String captureId = item.optString("id");
+            activeCaptureId = captureId;
             String packageName = item.optString("packageName", "");
             String type = item.optString("type", "expense");
             long amountMinor = item.optLong("amountMinor", 0L);
@@ -169,12 +174,20 @@ public class CaptureOverlayService extends Service {
             TextView sourceBadge = view.findViewById(R.id.popup_source_badge);
             TextView badge = view.findViewById(R.id.popup_type_badge);
             TextView amountView = view.findViewById(R.id.popup_amount);
-            TextView merchantView = view.findViewById(R.id.popup_merchant);
+            EditText noteInput = view.findViewById(R.id.popup_note_input);
+            View noteEditIcon = view.findViewById(R.id.popup_note_edit_icon);
             TextView rawSnippetView = view.findViewById(R.id.popup_raw_snippet);
             TextView closeBtn = view.findViewById(R.id.popup_close);
             TextView dismissBtn = view.findViewById(R.id.popup_btn_dismiss);
             TextView editBtn = view.findViewById(R.id.popup_btn_edit);
+            TextView splitBtn = view.findViewById(R.id.popup_btn_split);
             TextView saveBtn = view.findViewById(R.id.popup_btn_save);
+            View accountContainer = view.findViewById(R.id.popup_account_container);
+            View accountHeader = view.findViewById(R.id.popup_account_header);
+            TextView accountValueView = view.findViewById(R.id.popup_account_value);
+            TextView accountChevron = view.findViewById(R.id.popup_account_chevron);
+            View accountListScroll = view.findViewById(R.id.popup_account_list_scroll);
+            LinearLayout accountList = view.findViewById(R.id.popup_account_list);
             View categoryContainer = view.findViewById(R.id.popup_category_container);
             View categoryHeader = view.findViewById(R.id.popup_category_header);
             TextView categoryValueView = view.findViewById(R.id.popup_category_value);
@@ -184,14 +197,9 @@ public class CaptureOverlayService extends Service {
 
             sourceBadge.setText(resolveAppLabel(packageName));
 
-            boolean isIncome = "income".equals(type);
-            badge.setText(isIncome ? "INCOME" : "EXPENSE");
-            badge.setBackgroundResource(isIncome ? R.drawable.fynvo_pill_income : R.drawable.fynvo_pill_expense);
-            badge.setTextColor(ContextCompat.getColor(themed, isIncome ? R.color.fynvo_income : R.color.fynvo_expense));
-
+            final String[] activeTypeHolder = new String[] { "income".equals(type) ? "income" : "expense" };
             amountView.setText(amountDisplay.isEmpty() ? rawText : amountDisplay);
-            amountView.setTextColor(ContextCompat.getColor(themed, isIncome ? R.color.fynvo_income : R.color.fynvo_expense));
-            merchantView.setText(!merchant.isEmpty() ? merchant : "Captured Transaction");
+            noteInput.setText(!merchant.isEmpty() ? merchant : "");
             if (!rawText.isEmpty() && !rawText.equals(merchant)) {
                 rawSnippetView.setVisibility(View.VISIBLE);
                 rawSnippetView.setText(rawText);
@@ -199,36 +207,116 @@ public class CaptureOverlayService extends Service {
                 rawSnippetView.setVisibility(View.GONE);
             }
 
-            final List<String> catIds = new ArrayList<>();
-            final List<String> catNames = new ArrayList<>();
-            JSONArray categories = CaptureConfigStore.getCategories(appCtx);
-            int selectedIndex = 0;
+            // Account setup
+            JSONArray accounts = CaptureConfigStore.getAccounts(appCtx);
+            String defaultAccId = CaptureConfigStore.getDefaultAccountId(appCtx);
+            String rawLower = rawText.toLowerCase(java.util.Locale.ROOT);
+            final List<String> accIds = new ArrayList<>();
+            final List<String> accNames = new ArrayList<>();
+            int selectedAccIdx = -1;
+            int defaultAccIdx = -1;
 
-            for (int i = 0; i < categories.length(); i++) {
-                JSONObject cat = categories.optJSONObject(i);
-                if (cat == null) continue;
-                if (!type.equals(cat.optString("type", "expense"))) continue;
-                String cid = cat.optString("id", "");
-                String cname = cat.optString("name", "");
-                if (cid.isEmpty() || cname.isEmpty()) continue;
-                if (cid.equals(initialCategoryId)) {
-                    selectedIndex = catIds.size();
+            for (int i = 0; i < accounts.length(); i++) {
+                JSONObject acc = accounts.optJSONObject(i);
+                if (acc == null) continue;
+                String aid = acc.optString("id", "");
+                String aname = acc.optString("name", "");
+                if (aid.isEmpty() || aname.isEmpty()) continue;
+                if (selectedAccIdx == -1 && rawLower.contains(aname.toLowerCase(java.util.Locale.ROOT))) {
+                    selectedAccIdx = accIds.size();
                 }
-                catIds.add(cid);
-                catNames.add(cname);
+                if (aid.equals(defaultAccId)) {
+                    defaultAccIdx = accIds.size();
+                }
+                accIds.add(aid);
+                accNames.add(aname);
+            }
+            if (selectedAccIdx == -1) {
+                selectedAccIdx = defaultAccIdx >= 0 ? defaultAccIdx : 0;
+            }
+            final String[] chosenAccountIdHolder = new String[] {
+                !accIds.isEmpty() ? accIds.get(selectedAccIdx) : defaultAccId
+            };
+            float density = themed.getResources().getDisplayMetrics().density;
+            int padH = Math.round(6 * density);
+            int padV = Math.round(7 * density);
+
+            if (accIds.isEmpty()) {
+                accountContainer.setVisibility(View.GONE);
+            } else {
+                accountValueView.setText(accNames.get(selectedAccIdx));
+                for (int i = 0; i < accIds.size(); i++) {
+                    final String aid = accIds.get(i);
+                    final String aname = accNames.get(i);
+                    TextView row = new TextView(themed);
+                    row.setText(aname);
+                    row.setTextSize(13f);
+                    row.setPadding(padH, padV, padH, padV);
+                    row.setTextColor(ContextCompat.getColor(
+                        themed,
+                        aid.equals(chosenAccountIdHolder[0]) ? R.color.fynvo_primary : R.color.fynvo_text
+                    ));
+                    row.setOnClickListener(v -> {
+                        chosenAccountIdHolder[0] = aid;
+                        accountValueView.setText(aname);
+                        accountListScroll.setVisibility(View.GONE);
+                        accountChevron.setText("▾");
+                    });
+                    accountList.addView(row);
+                }
+
+                accountHeader.setOnClickListener(v -> {
+                    boolean expanded = accountListScroll.getVisibility() == View.VISIBLE;
+                    accountListScroll.setVisibility(expanded ? View.GONE : View.VISIBLE);
+                    accountChevron.setText(expanded ? "▾" : "▴");
+                    if (!expanded) {
+                        categoryListScroll.setVisibility(View.GONE);
+                        categoryChevron.setText("▾");
+                    }
+                });
             }
 
-            final String[] chosenCategoryIdHolder = new String[] {
-                !catIds.isEmpty() ? catIds.get(selectedIndex) : initialCategoryId
-            };
+            // Category setup (rebuilt dynamically when user toggles Expense <-> Income)
+            final JSONArray allCategories = CaptureConfigStore.getCategories(appCtx);
+            final String[] chosenCategoryIdHolder = new String[] { initialCategoryId };
 
-            if (catIds.isEmpty()) {
-                categoryContainer.setVisibility(View.GONE);
-            } else {
-                categoryValueView.setText(catNames.get(selectedIndex));
-                float density = themed.getResources().getDisplayMetrics().density;
-                int padH = Math.round(6 * density);
-                int padV = Math.round(7 * density);
+            Runnable rebuildCategoriesForType = () -> {
+                String targetType = activeTypeHolder[0];
+                boolean isIncome = "income".equals(targetType);
+                badge.setText(isIncome ? "INCOME ⇄" : "EXPENSE ⇄");
+                badge.setBackgroundResource(isIncome ? R.drawable.fynvo_pill_income : R.drawable.fynvo_pill_expense);
+                badge.setTextColor(ContextCompat.getColor(themed, isIncome ? R.color.fynvo_income : R.color.fynvo_expense));
+                amountView.setTextColor(ContextCompat.getColor(themed, isIncome ? R.color.fynvo_income : R.color.fynvo_expense));
+
+                List<String> catIds = new ArrayList<>();
+                List<String> catNames = new ArrayList<>();
+                int selectedCatIdx = 0;
+
+                for (int i = 0; i < allCategories.length(); i++) {
+                    JSONObject cat = allCategories.optJSONObject(i);
+                    if (cat == null) continue;
+                    if (!targetType.equals(cat.optString("type", "expense"))) continue;
+                    String cid = cat.optString("id", "");
+                    String cname = cat.optString("name", "");
+                    if (cid.isEmpty() || cname.isEmpty()) continue;
+                    if (cid.equals(chosenCategoryIdHolder[0])) {
+                        selectedCatIdx = catIds.size();
+                    }
+                    catIds.add(cid);
+                    catNames.add(cname);
+                }
+
+                categoryList.removeAllViews();
+                if (catIds.isEmpty()) {
+                    categoryContainer.setVisibility(View.GONE);
+                    chosenCategoryIdHolder[0] = "";
+                    return;
+                }
+
+                categoryContainer.setVisibility(View.VISIBLE);
+                chosenCategoryIdHolder[0] = catIds.get(selectedCatIdx);
+                categoryValueView.setText(catNames.get(selectedCatIdx));
+
                 for (int i = 0; i < catIds.size(); i++) {
                     final String cid = catIds.get(i);
                     final String cname = catNames.get(i);
@@ -248,44 +336,30 @@ public class CaptureOverlayService extends Service {
                     });
                     categoryList.addView(row);
                 }
+            };
 
-                categoryHeader.setOnClickListener(v -> {
-                    boolean expanded = categoryListScroll.getVisibility() == View.VISIBLE;
-                    categoryListScroll.setVisibility(expanded ? View.GONE : View.VISIBLE);
-                    categoryChevron.setText(expanded ? "▾" : "▴");
-                });
-            }
+            rebuildCategoriesForType.run();
 
-            closeBtn.setOnClickListener(v -> closeOverlayOnly(onStop));
-
-            dismissBtn.setOnClickListener(v -> {
-                CaptureConfigStore.updateItemResolution(appCtx, activeCaptureId, "dismissed", null);
-                WidgetDataStore.adjustPendingCount(appCtx, -1);
-                CaptureNotificationHelper.cancelNotification(appCtx, activeCaptureId);
-                closeOverlayOnly(onStop);
+            badge.setOnClickListener(v -> {
+                activeTypeHolder[0] = "income".equals(activeTypeHolder[0]) ? "expense" : "income";
+                rebuildCategoriesForType.run();
             });
 
-            editBtn.setOnClickListener(v -> {
-                String targetId = activeCaptureId;
-                CaptureConfigStore.setPendingEditId(appCtx, targetId);
-                CaptureNotificationHelper.cancelNotification(appCtx, targetId);
-                launchMainAppForEdit(appCtx, item, targetId, onStop);
-            });
-
-            saveBtn.setOnClickListener(v -> {
-                CaptureConfigStore.updateItemResolution(appCtx, activeCaptureId, "approved", chosenCategoryIdHolder[0]);
-                WidgetDataStore.applyOptimisticCapture(appCtx, type, amountMinor, -1);
-                CaptureNotificationHelper.cancelNotification(appCtx, activeCaptureId);
-                String label = amountDisplay.isEmpty() ? "transaction" : amountDisplay;
-                Toast.makeText(appCtx, "Saved " + label + " to Fynvo", Toast.LENGTH_SHORT).show();
-                closeOverlayOnly(onStop);
+            categoryHeader.setOnClickListener(v -> {
+                boolean expanded = categoryListScroll.getVisibility() == View.VISIBLE;
+                categoryListScroll.setVisibility(expanded ? View.GONE : View.VISIBLE);
+                categoryChevron.setText(expanded ? "▾" : "▴");
+                if (!expanded) {
+                    accountListScroll.setVisibility(View.GONE);
+                    accountChevron.setText("▾");
+                }
             });
 
             int windowType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
 
-            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+            final WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 windowType,
@@ -294,7 +368,113 @@ public class CaptureOverlayService extends Service {
                 PixelFormat.TRANSLUCENT
             );
             params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            params.y = Math.round(8 * appCtx.getResources().getDisplayMetrics().density);
+            params.y = Math.round(8 * density);
+
+            // Enable keyboard focus ONLY when the user explicitly taps the Payee / Note field
+            View.OnClickListener activateNoteEditor = v -> {
+                MAIN_HANDLER.removeCallbacks(ACTIVE_TIMEOUT_RUNNABLE);
+                if ((params.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0) {
+                    params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                    try {
+                        activeWindowManager.updateViewLayout(view, params);
+                    } catch (Exception ignored) {}
+                }
+                noteInput.requestFocus();
+                noteInput.setSelection(noteInput.getText() != null ? noteInput.getText().length() : 0);
+                noteInput.post(() -> {
+                    InputMethodManager imm = (InputMethodManager) appCtx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        imm.showSoftInput(noteInput, InputMethodManager.SHOW_IMPLICIT);
+                    }
+                });
+            };
+            noteInput.setOnClickListener(activateNoteEditor);
+            noteEditIcon.setOnClickListener(activateNoteEditor);
+
+            noteInput.setOnEditorActionListener((v, actionId, event) -> {
+                if (actionId == EditorInfo.IME_ACTION_DONE
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+                    InputMethodManager imm = (InputMethodManager) appCtx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        imm.hideSoftInputFromWindow(noteInput.getWindowToken(), 0);
+                    }
+                    noteInput.clearFocus();
+                    params.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                    try {
+                        activeWindowManager.updateViewLayout(view, params);
+                    } catch (Exception ignored) {}
+                    return true;
+                }
+                return false;
+            });
+
+            closeBtn.setOnClickListener(v -> closeOverlayOnly(onStop));
+
+            dismissBtn.setOnClickListener(v -> {
+                CaptureConfigStore.updateItemResolution(appCtx, captureId, "dismissed", null);
+                AutoCapturePlugin.emitResolutionApplied(captureId, "dismissed", null);
+                WidgetDataStore.adjustPendingCount(appCtx, -1);
+                CaptureNotificationHelper.cancelNotification(appCtx, captureId);
+                closeOverlayOnly(onStop);
+            });
+
+            editBtn.setOnClickListener(v -> {
+                String editedNote = noteInput.getText() != null ? noteInput.getText().toString().trim() : "";
+                CaptureConfigStore.updateItemResolution(
+                    appCtx,
+                    captureId,
+                    "pending",
+                    chosenCategoryIdHolder[0],
+                    chosenAccountIdHolder[0],
+                    activeTypeHolder[0],
+                    editedNote
+                );
+                CaptureConfigStore.setPendingEditId(appCtx, captureId);
+                CaptureNotificationHelper.cancelNotification(appCtx, captureId);
+                launchMainAppForEdit(appCtx, item, captureId, false, onStop);
+            });
+
+            splitBtn.setOnClickListener(v -> {
+                String editedNote = noteInput.getText() != null ? noteInput.getText().toString().trim() : "";
+                CaptureConfigStore.updateItemResolution(
+                    appCtx,
+                    captureId,
+                    "pending",
+                    chosenCategoryIdHolder[0],
+                    chosenAccountIdHolder[0],
+                    activeTypeHolder[0],
+                    editedNote
+                );
+                CaptureConfigStore.setPendingSplitId(appCtx, captureId);
+                CaptureNotificationHelper.cancelNotification(appCtx, captureId);
+                launchMainAppForEdit(appCtx, item, captureId, true, onStop);
+            });
+
+            saveBtn.setOnClickListener(v -> {
+                String editedNote = noteInput.getText() != null ? noteInput.getText().toString().trim() : "";
+                CaptureConfigStore.updateItemResolution(
+                    appCtx,
+                    captureId,
+                    "approved",
+                    chosenCategoryIdHolder[0],
+                    chosenAccountIdHolder[0],
+                    activeTypeHolder[0],
+                    editedNote
+                );
+                AutoCapturePlugin.emitResolutionApplied(
+                    captureId,
+                    "approved",
+                    chosenCategoryIdHolder[0],
+                    chosenAccountIdHolder[0],
+                    activeTypeHolder[0],
+                    editedNote
+                );
+                WidgetDataStore.applyOptimisticCapture(appCtx, activeTypeHolder[0], amountMinor, -1);
+                CaptureNotificationHelper.cancelNotification(appCtx, captureId);
+                String label = amountDisplay.isEmpty() ? "transaction" : amountDisplay;
+                Toast.makeText(appCtx, "Saved " + label + " to Fynvo", Toast.LENGTH_SHORT).show();
+                closeOverlayOnly(onStop);
+            });
 
             activeWindowManager.addView(view, params);
             activeOverlayView = view;
@@ -320,10 +500,17 @@ public class CaptureOverlayService extends Service {
      * Launch (BAL) grants visible-window foregrounding privilege, plus post a fallback notification
      * if OEM ROM restrictions (e.g. ColorOS Background Pop-up) prevent immediate launch.
      */
-    private static void launchMainAppForEdit(Context appCtx, JSONObject item, String targetId, Runnable onStop) {
+    private static void launchMainAppForEdit(
+        Context appCtx,
+        JSONObject item,
+        String targetId,
+        boolean openSplit,
+        Runnable onStop
+    ) {
         Intent editIntent = new Intent(appCtx, MainActivity.class);
         editIntent.setAction(Intent.ACTION_VIEW);
-        editIntent.setData(Uri.parse("fynvo://capture-confirm?id=" + Uri.encode(targetId)));
+        String splitParam = openSplit ? "&split=1" : "";
+        editIntent.setData(Uri.parse("fynvo://capture-confirm?id=" + Uri.encode(targetId) + splitParam));
         editIntent.addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -370,9 +557,15 @@ public class CaptureOverlayService extends Service {
         closeOverlayOnly(onStop);
     }
 
+    public static void dismissIfShowing(String captureId) {
+        if (captureId == null || !captureId.equals(activeCaptureId)) return;
+        MAIN_HANDLER.post(() -> closeOverlayOnly(activeStopCallback));
+    }
+
     private static void closeOverlayOnly(Runnable onStop) {
         MAIN_HANDLER.removeCallbacks(ACTIVE_TIMEOUT_RUNNABLE);
         removeOverlayView();
+        activeCaptureId = null;
         activeStopCallback = null;
         if (onStop != null) onStop.run();
     }

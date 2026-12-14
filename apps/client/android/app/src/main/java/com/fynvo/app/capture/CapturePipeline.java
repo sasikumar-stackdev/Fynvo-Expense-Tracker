@@ -41,7 +41,7 @@ public final class CapturePipeline {
             return;
         }
 
-        if (CaptureConfigStore.isRecentDuplicate(appCtx, parsed.type, parsed.amountMinor, combinedText)) {
+        if (CaptureConfigStore.isRecentDuplicate(appCtx, sourcePackage, parsed.type, parsed.amountMinor, combinedText)) {
             return;
         }
 

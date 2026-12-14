@@ -5,6 +5,7 @@ import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { TransactionType } from '@fynvo/shared';
 import { IonApp, IonSpinner, ModalController } from '@ionic/angular/standalone';
+import { AutoBackupService } from './core/auto-backup.service';
 import { AutoCaptureService } from './core/auto-capture.service';
 import { FinanceStore } from './core/finance.store';
 import { PinService } from './core/pin.service';
@@ -46,6 +47,7 @@ import { PinLockComponent } from './shared/pin-lock.component';
 export class AppComponent implements OnInit {
   readonly store = inject(FinanceStore);
   readonly pinService = inject(PinService);
+  private readonly autoBackup = inject(AutoBackupService);
   private readonly autoCapture = inject(AutoCaptureService);
   private readonly widgetBridge = inject(WidgetBridgeService);
   private readonly modalCtrl = inject(ModalController);
@@ -56,8 +58,10 @@ export class AppComponent implements OnInit {
 
   async ngOnInit(): Promise<void> {
     await this.store.init();
+    await this.pinService.refreshDeviceSecuritySupport();
     this.pinService.evaluateStartupLock();
     this.widgetBridge.init();
+    await this.autoBackup.init();
     await this.autoCapture.init();
 
     if (Capacitor.isNativePlatform()) {
@@ -114,7 +118,8 @@ export class AppComponent implements OnInit {
         await this.router.navigateByUrl('/tabs/records');
       } else if (target === 'capture-confirm') {
         const draftId = parsed.searchParams.get('id') ?? '';
-        await this.autoCapture.openDraftForConfirmation(draftId);
+        const openSplit = parsed.searchParams.get('split') === '1';
+        await this.autoCapture.openDraftForConfirmation(draftId, openSplit);
       }
     } catch {
       // Ignore malformed deep links

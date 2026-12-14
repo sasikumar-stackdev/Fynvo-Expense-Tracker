@@ -81,7 +81,7 @@
             android:paddingRight="14dp"
             android:paddingBottom="14dp">
 
-            <!-- Hero Amount + Merchant Box -->
+            <!-- Hero Amount + Tappable Type Badge + Editable Note -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -110,33 +110,60 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:background="@drawable/fynvo_pill_expense"
-                        android:paddingLeft="9dp"
-                        android:paddingTop="4dp"
-                        android:paddingRight="9dp"
-                        android:paddingBottom="4dp"
-                        android:text="EXPENSE"
+                        android:paddingLeft="10dp"
+                        android:paddingTop="5dp"
+                        android:paddingRight="10dp"
+                        android:paddingBottom="5dp"
+                        android:text="EXPENSE ⇄"
                         android:textColor="@color/fynvo_expense"
                         android:textSize="11sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <TextView
-                    android:id="@+id/popup_merchant"
+                <!-- Editable Payee / Note Input (focus activated on tap) -->
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="Swiggy"
-                    android:textColor="@color/fynvo_text"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/fynvo_btn_outline"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingLeft="10dp"
+                    android:paddingTop="6dp"
+                    android:paddingRight="10dp"
+                    android:paddingBottom="6dp">
+
+                    <EditText
+                        android:id="@+id/popup_note_input"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:background="@null"
+                        android:hint="Payee or note (tap to edit)"
+                        android:imeOptions="actionDone"
+                        android:inputType="textCapWords"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        android:textColor="@color/fynvo_text"
+                        android:textColorHint="@color/fynvo_text_muted"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/popup_note_edit_icon"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:text="✎"
+                        android:textColor="@color/fynvo_text_muted"
+                        android:textSize="14sp" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/popup_raw_snippet"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
+                    android:layout_marginTop="5dp"
                     android:ellipsize="end"
                     android:maxLines="2"
                     android:text="Paid ₹245 to Swiggy via GPay"
@@ -144,18 +171,84 @@
                     android:textSize="11sp" />
             </LinearLayout>
 
-            <!-- Category Selector (Inline Collapsible for FLAG_NOT_FOCUSABLE Compatibility) -->
+            <!-- Inline Account Selector -->
+            <LinearLayout
+                android:id="@+id/popup_account_container"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/fynvo_btn_outline"
+                android:orientation="vertical"
+                android:paddingLeft="12dp"
+                android:paddingTop="8dp"
+                android:paddingRight="12dp"
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:id="@+id/popup_account_header"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:text="Account"
+                        android:textColor="@color/fynvo_text_muted"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/popup_account_value"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="Bank"
+                        android:textColor="@color/fynvo_text"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/popup_account_chevron"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="▾"
+                        android:textColor="@color/fynvo_text_muted"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <ScrollView
+                    android:id="@+id/popup_account_list_scroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="100dp"
+                    android:layout_marginTop="6dp"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:id="@+id/popup_account_list"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+                </ScrollView>
+            </LinearLayout>
+
+            <!-- Inline Category Selector -->
             <LinearLayout
                 android:id="@+id/popup_category_container"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:background="@drawable/fynvo_btn_outline"
                 android:orientation="vertical"
                 android:paddingLeft="12dp"
-                android:paddingTop="9dp"
+                android:paddingTop="8dp"
                 android:paddingRight="12dp"
-                android:paddingBottom="9dp">
+                android:paddingBottom="8dp">
 
                 <LinearLayout
                     android:id="@+id/popup_category_header"
@@ -198,7 +291,7 @@
                 <ScrollView
                     android:id="@+id/popup_category_list_scroll"
                     android:layout_width="match_parent"
-                    android:layout_height="120dp"
+                    android:layout_height="112dp"
                     android:layout_marginTop="6dp"
                     android:visibility="gone">
 
@@ -210,58 +303,71 @@
                 </ScrollView>
             </LinearLayout>
 
-            <!-- Action Buttons -->
+            <!-- Action Buttons: Dismiss | Edit | Split | Save -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_marginTop="10dp"
                 android:orientation="horizontal">
 
                 <TextView
                     android:id="@+id/popup_btn_dismiss"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="0.95"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="5dp"
+                    android:layout_weight="0.9"
                     android:background="@drawable/fynvo_btn_dismiss"
                     android:gravity="center"
                     android:text="Dismiss"
                     android:textColor="@color/fynvo_expense"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/popup_btn_edit"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="0.95"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="5dp"
+                    android:layout_weight="0.8"
                     android:background="@drawable/fynvo_btn_outline"
                     android:gravity="center"
                     android:text="Edit"
                     android:textColor="@color/fynvo_text"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/popup_btn_split"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="5dp"
+                    android:layout_weight="0.85"
+                    android:background="@drawable/fynvo_btn_outline"
+                    android:gravity="center"
+                    android:text="Split"
+                    android:textColor="@color/fynvo_primary"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/popup_btn_save"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
-                    android:layout_weight="1.3"
+                    android:layout_height="38dp"
+                    android:layout_weight="1.15"
                     android:background="@drawable/fynvo_btn_primary"
                     android:gravity="center"
                     android:text="Save"
                     android:textColor="#FFFFFF"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="7dp"
                 android:gravity="center"
-                android:text="Tap ✕ to review later in Pending Review"
+                android:text="Tap type badge to switch • Tap ✕ to keep in Pending Review"
                 android:textColor="@color/fynvo_text_muted"
                 android:textSize="10sp" />
         </LinearLayout>

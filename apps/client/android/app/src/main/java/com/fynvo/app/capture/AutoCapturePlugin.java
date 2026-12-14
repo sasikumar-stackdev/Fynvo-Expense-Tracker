@@ -93,6 +93,34 @@ public class AutoCapturePlugin extends Plugin {
         }
     }
 
+    public static void emitResolutionApplied(String id, String resolution, String categoryId) {
+        emitResolutionApplied(id, resolution, categoryId, null, null, null);
+    }
+
+    public static void emitResolutionApplied(
+        String id,
+        String resolution,
+        String categoryId,
+        String accountId,
+        String type,
+        String note
+    ) {
+        AutoCapturePlugin plugin = activeInstance.get();
+        if (plugin == null || id == null || id.isEmpty()) {
+            return;
+        }
+        try {
+            JSObject payload = new JSObject();
+            payload.put("id", id);
+            payload.put("resolution", resolution);
+            if (categoryId != null && !categoryId.isEmpty()) payload.put("categoryId", categoryId);
+            if (accountId != null && !accountId.isEmpty()) payload.put("accountId", accountId);
+            if (type != null && !type.isEmpty()) payload.put("type", type);
+            if (note != null && !note.trim().isEmpty()) payload.put("note", note.trim());
+            plugin.notifyListeners("resolutionApplied", payload);
+        } catch (Exception ignored) {}
+    }
+
     public static boolean notifyShareCapture(String url) {
         AutoCapturePlugin plugin = activeInstance.get();
         if (plugin == null || !appForegrounded || url == null || url.isEmpty()) {
@@ -240,7 +268,9 @@ public class AutoCapturePlugin extends Plugin {
     public void drainQueue(PluginCall call) {
         Context ctx = getContext();
         JSONArray jsonArray = CaptureConfigStore.drainQueue(ctx);
+        JSONArray resArray = CaptureConfigStore.consumeResolutions(ctx);
         String pendingEditId = CaptureConfigStore.consumePendingEditId(ctx);
+        String pendingSplitId = CaptureConfigStore.consumePendingSplitId(ctx);
 
         JSArray items = new JSArray();
         for (int i = 0; i < jsonArray.length(); i++) {
@@ -250,10 +280,22 @@ public class AutoCapturePlugin extends Plugin {
             }
         }
 
+        JSArray resolutions = new JSArray();
+        for (int i = 0; i < resArray.length(); i++) {
+            Object obj = resArray.opt(i);
+            if (obj != null) {
+                resolutions.put(obj);
+            }
+        }
+
         JSObject result = new JSObject();
         result.put("items", items);
+        result.put("resolutions", resolutions);
         if (pendingEditId != null && !pendingEditId.isEmpty()) {
             result.put("pendingEditId", pendingEditId);
+        }
+        if (pendingSplitId != null && !pendingSplitId.isEmpty()) {
+            result.put("pendingSplitId", pendingSplitId);
         }
         call.resolve(result);
     }
