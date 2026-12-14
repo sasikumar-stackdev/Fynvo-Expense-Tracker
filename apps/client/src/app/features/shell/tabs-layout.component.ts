@@ -302,7 +302,7 @@ export class TabsLayoutComponent {
   readonly navItems = [
     { path: '/tabs/records', label: 'Records', icon: 'receipt-outline' },
     { path: '/tabs/analysis', label: 'Analysis', icon: 'pie-chart-outline' },
-    { path: '/tabs/budgets', label: 'Budgets', icon: 'calculator-outline' },
+    { path: '/tabs/budgets', label: 'Budgets & Goals', icon: 'calculator-outline' },
     { path: '/tabs/splits', label: 'Splits', icon: 'people-outline' },
     { path: '/tabs/accounts', label: 'Accounts', icon: 'wallet-outline' },
     { path: '/tabs/categories', label: 'Categories', icon: 'layers-outline' },

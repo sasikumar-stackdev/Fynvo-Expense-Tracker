@@ -5,6 +5,7 @@ import {
   Budget,
   CapturedDraft,
   Category,
+  GoalPot,
   MerchantRule,
   RecurringRule,
   SplitExpense,
@@ -23,10 +24,11 @@ export type StoreCollectionName =
   | 'split_members'
   | 'split_groups'
   | 'split_expenses'
-  | 'merchant_rules';
+  | 'merchant_rules'
+  | 'goal_pots';
 
 const DB_NAME = 'fynvo_offline_db';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const SETTINGS_STORE = 'settings';
 const SETTINGS_KEY = 'app_settings';
 
@@ -52,7 +54,8 @@ export class StorageService {
           'split_members',
           'split_groups',
           'split_expenses',
-          'merchant_rules'
+          'merchant_rules',
+          'goal_pots'
         ];
         for (const name of collections) {
           if (!db.objectStoreNames.contains(name)) {
@@ -125,6 +128,7 @@ export class StorageService {
     splitGroups?: SplitGroup[];
     splitExpenses?: SplitExpense[];
     merchantRules?: MerchantRule[];
+    goalPots?: GoalPot[];
     settings: AppSettings;
   }): Promise<void> {
     const db = await this.getDb();
@@ -141,6 +145,7 @@ export class StorageService {
           'split_groups',
           'split_expenses',
           'merchant_rules',
+          'goal_pots',
           SETTINGS_STORE
         ],
         'readwrite'
@@ -162,6 +167,7 @@ export class StorageService {
       writeStore('split_groups', payload.splitGroups ?? []);
       writeStore('split_expenses', payload.splitExpenses ?? []);
       writeStore('merchant_rules', payload.merchantRules ?? []);
+      writeStore('goal_pots', payload.goalPots ?? []);
       tx.objectStore(SETTINGS_STORE).put(payload.settings, SETTINGS_KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);

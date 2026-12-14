@@ -11,10 +11,13 @@ import {
   Category,
   CategoryType,
   cleanMerchantName,
+  computeActiveGoalMonthlyReserveMinor,
   computeDedupeHash,
   computeLineItemsTotalMinor,
   computePairwiseBalancesForSelf,
+  computeSafeToSpend,
   computeSimplifiedDebts,
+  computeUpcomingRecurringExpenseMinor,
   DateRange,
   DebtTransfer,
   extractLearnPattern,
@@ -22,6 +25,8 @@ import {
   formatPeriodLabel,
   getMonthKey,
   getPeriodRange,
+  GoalPot,
+  GoalPotContribution,
   matchAccountForText,
   matchCategoryForText,
   matchMerchantRule,
@@ -87,6 +92,7 @@ export class FinanceStore {
   private readonly _splitGroups = signal<SplitGroup[]>([]);
   private readonly _splitExpenses = signal<SplitExpense[]>([]);
   private readonly _merchantRules = signal<MerchantRule[]>([]);
+  private readonly _goalPots = signal<GoalPot[]>([]);
   private readonly _settings = signal<AppSettings>(createDefaultSettings());
 
   readonly periodGranularity = signal<PeriodGranularity>('monthly');
@@ -203,6 +209,31 @@ export class FinanceStore {
     this._recurringRules()
       .filter((r) => !r.deletedAt)
       .sort((a, b) => new Date(a.nextRunAt).getTime() - new Date(b.nextRunAt).getTime())
+  );
+
+  readonly activeGoalPots = computed(() =>
+    this._goalPots()
+      .filter((g) => !g.deletedAt && !g.isArchived)
+      .sort((a, b) => {
+        const aDone = a.savedMinor >= a.targetMinor ? 1 : 0;
+        const bDone = b.savedMinor >= b.targetMinor ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      })
+  );
+
+  readonly archivedGoalPots = computed(() =>
+    this._goalPots()
+      .filter((g) => !g.deletedAt && g.isArchived)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  );
+
+  readonly totalGoalSavedMinor = computed(() =>
+    this.activeGoalPots().reduce((sum, g) => sum + Math.max(0, g.savedMinor), 0)
+  );
+
+  readonly totalGoalTargetMinor = computed(() =>
+    this.activeGoalPots().reduce((sum, g) => sum + Math.max(0, g.targetMinor), 0)
   );
 
   readonly pendingDrafts = computed(() =>
@@ -360,6 +391,52 @@ export class FinanceStore {
     });
   });
 
+  readonly safeToSpend = computed(() => {
+    const now = new Date();
+    const currentMonthKey = getMonthKey(now);
+    const todayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+
+    let monthIncomeMinor = 0;
+    let monthExpenseMinor = 0;
+    let todayExpenseMinor = 0;
+    for (const tx of this.activeTransactions()) {
+      const d = new Date(tx.occurredAt);
+      if (getMonthKey(d) !== currentMonthKey) continue;
+      if (tx.type === 'income') {
+        monthIncomeMinor += tx.amountMinor;
+      } else if (tx.type === 'expense') {
+        monthExpenseMinor += tx.amountMinor;
+        if (`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` === todayKey) {
+          todayExpenseMinor += tx.amountMinor;
+        }
+      }
+    }
+
+    const totalBudgetedMinor = this.activeBudgets()
+      .filter((b) => b.monthKey === currentMonthKey && b.limitMinor > 0)
+      .reduce((sum, b) => sum + b.limitMinor, 0);
+
+    const upcomingRecurringExpensesMinor = computeUpcomingRecurringExpenseMinor(
+      this.activeRecurringRules(),
+      now
+    );
+    const monthlyGoalReserveMinor = computeActiveGoalMonthlyReserveMinor(this.activeGoalPots());
+    const cfg = this._settings();
+
+    return computeSafeToSpend({
+      now,
+      monthIncomeMinor,
+      monthExpenseMinor,
+      todayExpenseMinor,
+      totalBudgetedMinor,
+      customBaseMinor: cfg.monthlySafeSpendBaseMinor ?? null,
+      upcomingRecurringExpensesMinor,
+      monthlyGoalReserveMinor,
+      includeGoalReserve: cfg.includeGoalReserveInSafeSpend ?? true,
+      includeRecurringBills: cfg.includeRecurringBillsInSafeSpend ?? true
+    });
+  });
+
   async init(): Promise<void> {
     if (this._initialized()) return;
 
@@ -374,6 +451,7 @@ export class FinanceStore {
       splitGroups,
       splitExpenses,
       merchantRules,
+      goalPots,
       savedSettings
     ] = await Promise.all([
       this.storage.getAll<Account>('accounts'),
@@ -386,6 +464,7 @@ export class FinanceStore {
       this.storage.getAll<SplitGroup>('split_groups'),
       this.storage.getAll<SplitExpense>('split_expenses'),
       this.storage.getAll<MerchantRule>('merchant_rules'),
+      this.storage.getAll<GoalPot>('goal_pots'),
       this.storage.getSettings()
     ]);
 
@@ -432,6 +511,7 @@ export class FinanceStore {
     this._splitGroups.set(splitGroups);
     this._splitExpenses.set(splitExpenses);
     this._merchantRules.set(merchantRules);
+    this._goalPots.set(goalPots);
     this._settings.set(finalSettings);
     this.theme.applyMode(finalSettings.themeMode, finalSettings.accentColor);
     this._initialized.set(true);
@@ -1326,7 +1406,8 @@ export class FinanceStore {
       splitMembers: this._splitMembers(),
       splitGroups: this._splitGroups(),
       splitExpenses: this._splitExpenses(),
-      merchantRules: this._merchantRules()
+      merchantRules: this._merchantRules(),
+      goalPots: this._goalPots()
     };
   }
 
@@ -1344,6 +1425,7 @@ export class FinanceStore {
       splitGroups: normalized.splitGroups,
       splitExpenses: normalized.splitExpenses,
       merchantRules: normalized.merchantRules,
+      goalPots: normalized.goalPots,
       settings: normalized.settings
     });
     this._accounts.set(normalized.accounts);
@@ -1356,6 +1438,7 @@ export class FinanceStore {
     this._splitGroups.set(normalized.splitGroups);
     this._splitExpenses.set(normalized.splitExpenses);
     this._merchantRules.set(normalized.merchantRules);
+    this._goalPots.set(normalized.goalPots);
     this._settings.set(normalized.settings);
     this.theme.applyMode(normalized.settings.themeMode, normalized.settings.accentColor);
   }
@@ -1479,6 +1562,107 @@ export class FinanceStore {
       note: `Auto-split via rule "${rule.matchPattern}"`,
       linkedTransactionId: tx.id
     });
+  }
+
+  async saveGoalPot(input: {
+    id?: string;
+    name: string;
+    icon: string;
+    color: string;
+    targetMinor: number;
+    savedMinor?: number;
+    monthlyAutoSaveMinor?: number;
+    targetDate?: string | null;
+    linkedAccountId?: string | null;
+    isArchived?: boolean;
+  }): Promise<GoalPot> {
+    const existing = input.id ? this._goalPots().find((g) => g.id === input.id) : undefined;
+    const nowIso = new Date().toISOString();
+    const record: GoalPot = {
+      id: input.id ?? createUuid(),
+      name: input.name.trim(),
+      icon: input.icon || existing?.icon || 'shield-checkmark-outline',
+      color: input.color || existing?.color || '#1b6b46',
+      targetMinor: Math.max(100, Math.round(input.targetMinor)),
+      savedMinor: Math.max(0, Math.round(input.savedMinor ?? existing?.savedMinor ?? 0)),
+      monthlyAutoSaveMinor: Math.max(0, Math.round(input.monthlyAutoSaveMinor ?? existing?.monthlyAutoSaveMinor ?? 0)),
+      targetDate: input.targetDate ?? existing?.targetDate ?? null,
+      linkedAccountId: input.linkedAccountId !== undefined ? input.linkedAccountId : existing?.linkedAccountId ?? null,
+      isArchived: input.isArchived ?? existing?.isArchived ?? false,
+      contributions: existing?.contributions ?? [],
+      updatedAt: nowIso,
+      deletedAt: null
+    };
+    await this.storage.putOne('goal_pots', record);
+    this._goalPots.update((list) => upsertItem(list, record));
+    return record;
+  }
+
+  async contributeToGoalPot(input: {
+    potId: string;
+    amountMinor: number; // positive = add to pot, negative = withdraw
+    note?: string;
+    accountId?: string | null;
+    recordTransferToAccountId?: string | null;
+  }): Promise<GoalPot | null> {
+    const existing = this._goalPots().find((g) => g.id === input.potId && !g.deletedAt);
+    if (!existing) return null;
+
+    const deltaMinor = Math.round(input.amountMinor);
+    if (deltaMinor === 0) return existing;
+
+    const nowIso = new Date().toISOString();
+    const nextSaved = Math.max(0, existing.savedMinor + deltaMinor);
+    const actualDelta = nextSaved - existing.savedMinor;
+    if (actualDelta === 0) return existing;
+
+    let linkedTransactionId: string | null = null;
+    if (input.accountId && input.recordTransferToAccountId && input.accountId !== input.recordTransferToAccountId) {
+      const fromAcc = actualDelta > 0 ? input.accountId : input.recordTransferToAccountId;
+      const toAcc = actualDelta > 0 ? input.recordTransferToAccountId : input.accountId;
+      const ledgerTx = await this.saveTransaction({
+        type: 'transfer',
+        amountMinor: Math.abs(actualDelta),
+        accountId: fromAcc,
+        toAccountId: toAcc,
+        categoryId: null,
+        note: input.note?.trim() || `${existing.name} Goal ${actualDelta > 0 ? 'deposit' : 'withdrawal'}`,
+        occurredAt: nowIso
+      });
+      linkedTransactionId = ledgerTx.id;
+    }
+
+    const entry: GoalPotContribution = {
+      id: createUuid(),
+      amountMinor: actualDelta,
+      note: input.note?.trim() || (actualDelta > 0 ? 'Added to goal' : 'Withdrawn from goal'),
+      accountId: input.accountId ?? existing.linkedAccountId ?? null,
+      occurredAt: nowIso,
+      linkedTransactionId
+    };
+
+    const updated: GoalPot = {
+      ...existing,
+      savedMinor: nextSaved,
+      contributions: [entry, ...existing.contributions].slice(0, 50),
+      updatedAt: nowIso
+    };
+    await this.storage.putOne('goal_pots', updated);
+    this._goalPots.update((list) => upsertItem(list, updated));
+    return updated;
+  }
+
+  async deleteGoalPot(id: string): Promise<void> {
+    const existing = this._goalPots().find((g) => g.id === id);
+    if (!existing || existing.deletedAt) return;
+    const nowIso = new Date().toISOString();
+    const deleted: GoalPot = {
+      ...existing,
+      deletedAt: nowIso,
+      updatedAt: nowIso
+    };
+    await this.storage.putOne('goal_pots', deleted);
+    this._goalPots.update((list) => upsertItem(list, deleted));
   }
 
   getGroupExpenses(groupId: string): SplitExpense[] {

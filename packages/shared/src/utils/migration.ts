@@ -1,4 +1,4 @@
-import { AppSettings, BackupPayload, SplitMember, Transaction } from '../models/entities.js';
+import { AppSettings, BackupPayload, GoalPot, SplitMember, Transaction } from '../models/entities.js';
 import { clampBackupMaxCopies } from './backup-schedule.js';
 
 /**
@@ -32,6 +32,12 @@ export function migrateLegacySettings(
   merged.autoBackupMaxCopies = clampBackupMaxCopies(merged.autoBackupMaxCopies);
   merged.autoBackupFolderLabel =
     merged.autoBackupFolderLabel?.trim() || 'Documents/Fynvo Backups';
+  merged.includeGoalReserveInSafeSpend = merged.includeGoalReserveInSafeSpend ?? true;
+  merged.includeRecurringBillsInSafeSpend = merged.includeRecurringBillsInSafeSpend ?? true;
+  merged.monthlySafeSpendBaseMinor =
+    typeof merged.monthlySafeSpendBaseMinor === 'number' && merged.monthlySafeSpendBaseMinor > 0
+      ? Math.round(merged.monthlySafeSpendBaseMinor)
+      : null;
 
   return merged;
 }
@@ -47,6 +53,7 @@ export interface NormalizedRestorePayload {
   splitGroups: NonNullable<BackupPayload['splitGroups']>;
   splitExpenses: NonNullable<BackupPayload['splitExpenses']>;
   merchantRules: NonNullable<BackupPayload['merchantRules']>;
+  goalPots: GoalPot[];
 }
 
 /**
@@ -94,6 +101,7 @@ export function normalizeBackupPayloadForRestore(
     splitMembers,
     splitGroups: Array.isArray(payload.splitGroups) ? payload.splitGroups : [],
     splitExpenses: Array.isArray(payload.splitExpenses) ? payload.splitExpenses : [],
-    merchantRules: Array.isArray(payload.merchantRules) ? payload.merchantRules : []
+    merchantRules: Array.isArray(payload.merchantRules) ? payload.merchantRules : [],
+    goalPots: Array.isArray(payload.goalPots) ? payload.goalPots : []
   };
 }

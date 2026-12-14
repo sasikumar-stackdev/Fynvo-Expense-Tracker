@@ -35,6 +35,7 @@ import { createUuid } from '../../core/seed';
 import { ClearConfirmDialogComponent } from '../../shared/clear-confirm-dialog.component';
 import { ItemBreakdownEditorComponent } from '../../shared/item-breakdown-editor.component';
 import { PeriodHeaderComponent } from '../../shared/period-header.component';
+import { SafeSpendBannerComponent } from '../../shared/safe-spend-banner.component';
 import { SummaryStripComponent } from '../../shared/summary-strip.component';
 import { RecurringModalComponent } from '../recurring/recurring-modal.component';
 import { TransactionModalComponent } from '../transaction-modal/transaction-modal.component';
@@ -69,6 +70,7 @@ interface DayGroup {
     IonFabButton,
     PeriodHeaderComponent,
     SummaryStripComponent,
+    SafeSpendBannerComponent,
     ItemBreakdownEditorComponent
   ],
   template: `
@@ -145,6 +147,10 @@ interface DayGroup {
               (ngModelChange)="store.searchQuery.set($event ?? '')"
             ></ion-searchbar>
           </div>
+        }
+
+        @if (!selectionMode()) {
+          <app-safe-spend-banner [compact]="true"></app-safe-spend-banner>
         }
 
         @if (showFilters()) {

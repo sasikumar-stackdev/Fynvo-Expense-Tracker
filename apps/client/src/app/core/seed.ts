@@ -35,7 +35,10 @@ export function createDefaultSettings(): AppSettings {
     autoBackupMaxCopies: 5,
     autoBackupFolderUri: null,
     autoBackupFolderLabel: 'Documents/Fynvo Backups',
-    lastAutoBackupAt: null
+    lastAutoBackupAt: null,
+    monthlySafeSpendBaseMinor: null,
+    includeGoalReserveInSafeSpend: true,
+    includeRecurringBillsInSafeSpend: true
   };
 }
 

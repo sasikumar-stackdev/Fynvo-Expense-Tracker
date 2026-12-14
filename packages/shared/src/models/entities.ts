@@ -80,6 +80,9 @@ export interface AppSettings {
   autoBackupFolderUri?: string | null;
   autoBackupFolderLabel?: string;
   lastAutoBackupAt?: string | null;
+  monthlySafeSpendBaseMinor?: number | null;
+  includeGoalReserveInSafeSpend?: boolean;
+  includeRecurringBillsInSafeSpend?: boolean;
 }
 
 export interface RecurringRule extends SyncableEntity {
@@ -191,6 +194,28 @@ export interface MerchantRule extends SyncableEntity {
   isActive: boolean;
 }
 
+export interface GoalPotContribution {
+  id: string;
+  amountMinor: number;
+  note: string;
+  accountId: string | null;
+  occurredAt: string;
+  linkedTransactionId?: string | null;
+}
+
+export interface GoalPot extends SyncableEntity {
+  name: string;
+  icon: string;
+  color: string;
+  targetMinor: number;
+  savedMinor: number;
+  monthlyAutoSaveMinor: number;
+  targetDate: string | null;
+  linkedAccountId: string | null;
+  isArchived: boolean;
+  contributions: GoalPotContribution[];
+}
+
 export interface BackupPayload {
   version: number;
   exportedAt: string;
@@ -204,6 +229,7 @@ export interface BackupPayload {
   splitGroups?: SplitGroup[];
   splitExpenses?: SplitExpense[];
   merchantRules?: MerchantRule[];
+  goalPots?: GoalPot[];
 }
 
 export interface SyncChangeSet {

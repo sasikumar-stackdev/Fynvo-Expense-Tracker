@@ -35,7 +35,13 @@ import {
   migrateLegacySettings,
   normalizeBackupPayloadForRestore
 } from '../utils/migration.js';
-import { AppSettings, BackupPayload, Category, MerchantRule, SplitExpense } from '../models/entities.js';
+import {
+  computeActiveGoalMonthlyReserveMinor,
+  computeGoalPotProjection,
+  computeSafeToSpend,
+  computeUpcomingRecurringExpenseMinor
+} from '../utils/goals-safe-spend.js';
+import { AppSettings, BackupPayload, Category, GoalPot, MerchantRule, RecurringRule, SplitExpense } from '../models/entities.js';
 
 describe('calculator', () => {
   it('evaluates basic arithmetic with operator precedence', () => {
@@ -510,5 +516,76 @@ describe('v1.0 -> v2.0 upgrade migration compatibility', () => {
     assert.equal(normalized.splitGroups.length, 0);
     assert.equal(normalized.splitExpenses.length, 0);
     assert.equal(normalized.merchantRules.length, 0);
+    assert.equal(normalized.goalPots.length, 0);
+  });
+});
+
+describe('safe-to-spend & goal pots', () => {
+  it('computes start-of-day daily allowance, reserves upcoming bills/goals, and tracks today remaining', () => {
+    const now = new Date(2026, 11, 14, 15, 0, 0); // Dec 14, 2026 (18 days left incl. today)
+    const rules: RecurringRule[] = [
+      {
+        id: 'rec-rent',
+        type: 'expense',
+        amountMinor: 1000000, // ₹10,000 due Dec 25
+        accountId: 'acc-1',
+        toAccountId: null,
+        categoryId: 'cat-rent',
+        note: 'Rent',
+        frequency: 'monthly',
+        nextRunAt: new Date(2026, 11, 25, 9, 0, 0).toISOString(),
+        autoCreate: true,
+        isActive: true,
+        updatedAt: '2026-12-01T00:00:00Z',
+        deletedAt: null
+      }
+    ];
+    const pots: GoalPot[] = [
+      {
+        id: 'pot-trip',
+        name: 'Goa Trip',
+        icon: 'airplane-outline',
+        color: '#0284c7',
+        targetMinor: 2000000,
+        savedMinor: 500000,
+        monthlyAutoSaveMinor: 200000, // ₹2,000/month
+        targetDate: '2027-06-01',
+        linkedAccountId: null,
+        isArchived: false,
+        contributions: [],
+        updatedAt: '2026-12-01T00:00:00Z',
+        deletedAt: null
+      }
+    ];
+
+    const upcoming = computeUpcomingRecurringExpenseMinor(rules, now);
+    const goalReserve = computeActiveGoalMonthlyReserveMinor(pots);
+    assert.equal(upcoming, 1000000);
+    assert.equal(goalReserve, 200000);
+
+    // Base ₹30,000 (₹3,000,000 paise) - ₹10,000 upcoming - ₹2,000 goal - ₹0 spent before today = ₹18,000 / 18 days = ₹1,000/day
+    // Spent today ₹300 -> ₹700 left today!
+    const summary = computeSafeToSpend({
+      now,
+      monthIncomeMinor: 5000000,
+      monthExpenseMinor: 30000,
+      todayExpenseMinor: 30000,
+      totalBudgetedMinor: 3000000,
+      upcomingRecurringExpensesMinor: upcoming,
+      monthlyGoalReserveMinor: goalReserve,
+      includeGoalReserve: true,
+      includeRecurringBills: true
+    });
+
+    assert.equal(summary.source, 'budgets');
+    assert.equal(summary.daysRemainingInCycle, 18);
+    assert.equal(summary.dailyAllowanceMinor, 100000);
+    assert.equal(summary.todayRemainingMinor, 70000);
+    assert.equal(summary.status, 'on_track');
+
+    const proj = computeGoalPotProjection(pots[0]!, now);
+    assert.equal(proj.remainingMinor, 1500000);
+    assert.equal(proj.isCompleted, false);
+    assert.equal(proj.estimatedMonthsAtAutoSave, 8);
   });
 });
