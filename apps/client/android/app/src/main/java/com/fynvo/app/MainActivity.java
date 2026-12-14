@@ -10,12 +10,14 @@ import com.fynvo.app.capture.CaptureConfigStore;
 import com.fynvo.app.capture.ReceiptOcrHelper;
 import com.fynvo.app.device.FynvoDevicePlugin;
 import com.getcapacitor.BridgeActivity;
+import java.util.ArrayList;
 
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         Intent incoming = getIntent();
-        Intent normalizedTextIntent = normalizeTextShareIntent(incoming);
+        boolean hasStreamAttachment = extractFirstShareUri(incoming) != null;
+        Intent normalizedTextIntent = hasStreamAttachment ? null : normalizeTextShareIntent(incoming);
         if (normalizedTextIntent != null) {
             setIntent(normalizedTextIntent);
         }
@@ -23,21 +25,22 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(FynvoDevicePlugin.class);
         super.onCreate(savedInstanceState);
 
-        if (normalizedTextIntent == null && isImageShareIntent(incoming)) {
-            processImageShareIntent(incoming);
+        if (normalizedTextIntent == null && isAttachmentShareIntent(incoming)) {
+            processAttachmentShareIntent(incoming);
         }
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
-        Intent normalizedTextIntent = normalizeTextShareIntent(intent);
+        boolean hasStreamAttachment = extractFirstShareUri(intent) != null;
+        Intent normalizedTextIntent = hasStreamAttachment ? null : normalizeTextShareIntent(intent);
         if (normalizedTextIntent != null) {
             super.onNewIntent(normalizedTextIntent);
             return;
         }
         super.onNewIntent(intent);
-        if (isImageShareIntent(intent)) {
-            processImageShareIntent(intent);
+        if (isAttachmentShareIntent(intent)) {
+            processAttachmentShareIntent(intent);
         }
     }
 
@@ -46,9 +49,9 @@ public class MainActivity extends BridgeActivity {
         String action = intent.getAction();
         String extracted = null;
 
-        if (Intent.ACTION_SEND.equals(action)) {
+        if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
             String mime = intent.getType();
-            if (mime != null && mime.startsWith("image/")) {
+            if (mime != null && (mime.startsWith("image/") || mime.contains("pdf"))) {
                 return null;
             }
             extracted = extractSharedText(intent);
@@ -67,29 +70,64 @@ public class MainActivity extends BridgeActivity {
         return deepLinkIntent;
     }
 
-    private boolean isImageShareIntent(Intent intent) {
-        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return false;
+    private boolean isAttachmentShareIntent(Intent intent) {
+        if (intent == null) return false;
+        String action = intent.getAction();
+        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            return false;
+        }
+        if (extractFirstShareUri(intent) != null) {
+            return true;
+        }
         String mime = intent.getType();
-        return mime != null && mime.startsWith("image/");
+        return mime != null && (mime.startsWith("image/") || mime.contains("pdf"));
     }
 
     @SuppressWarnings("deprecation")
-    private void processImageShareIntent(Intent intent) {
-        Uri imageUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
-        if (imageUri == null && intent.getClipData() != null && intent.getClipData().getItemCount() > 0) {
-            imageUri = intent.getClipData().getItemAt(0).getUri();
+    private Uri extractFirstShareUri(Intent intent) {
+        if (intent == null) return null;
+        String action = intent.getAction();
+        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            return null;
         }
+
+        Uri single = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        if (single != null) return single;
+
+        if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            ArrayList<Uri> multi = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (multi != null && !multi.isEmpty() && multi.get(0) != null) {
+                return multi.get(0);
+            }
+        }
+
+        if (intent.getClipData() != null) {
+            ClipData clip = intent.getClipData();
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                ClipData.Item item = clip.getItemAt(i);
+                if (item != null && item.getUri() != null) {
+                    return item.getUri();
+                }
+            }
+        }
+        return null;
+    }
+
+    private void processAttachmentShareIntent(Intent intent) {
+        Uri attachmentUri = extractFirstShareUri(intent);
         String extraCaption = extractSharedText(intent);
 
-        if (imageUri == null) {
+        if (attachmentUri == null) {
             if (extraCaption != null && !extraCaption.trim().isEmpty()) {
                 deliverCaptureDeepLink("fynvo://capture?receipt=1&text=" + Uri.encode(extraCaption.trim()));
             }
             return;
         }
 
-        ReceiptOcrHelper.extractReceiptText(this, imageUri, (ocrText) -> {
-            String combined = ((extraCaption != null ? extraCaption.trim() : "") + "\n" + (ocrText != null ? ocrText : "")).trim();
+        ReceiptOcrHelper.extractReceiptFromUri(this, attachmentUri, intent.getType(), (ocrText) -> {
+            String caption = extraCaption != null ? extraCaption.trim() : "";
+            String scanned = ocrText != null ? ocrText.trim() : "";
+            String combined = (caption + "\n" + scanned).trim();
             deliverCaptureDeepLink("fynvo://capture?receipt=1&text=" + Uri.encode(combined));
         });
     }
@@ -112,8 +150,11 @@ public class MainActivity extends BridgeActivity {
         if ((extracted == null || extracted.trim().isEmpty()) && intent.getClipData() != null) {
             ClipData clip = intent.getClipData();
             if (clip.getItemCount() > 0 && clip.getItemAt(0) != null) {
-                CharSequence clipText = clip.getItemAt(0).coerceToText(this);
-                if (clipText != null) extracted = clipText.toString();
+                ClipData.Item item = clip.getItemAt(0);
+                // Only use ClipData text when it isn't a raw content:// URI string from an image/file attachment
+                if (item.getText() != null) {
+                    extracted = item.getText().toString();
+                }
             }
         }
         return extracted;

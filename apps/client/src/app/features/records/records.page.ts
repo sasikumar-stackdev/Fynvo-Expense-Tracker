@@ -1,9 +1,12 @@
 import { CommonModule } from '@angular/common';
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, HostListener, NgZone, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { App } from '@capacitor/app';
+import { Capacitor, PluginListenerHandle } from '@capacitor/core';
 import {
   IonButton,
   IonButtons,
+  IonCheckbox,
   IonContent,
   IonFab,
   IonFabButton,
@@ -16,6 +19,7 @@ import {
   IonTitle,
   IonToolbar,
   ModalController,
+  Platform,
   ToastController
 } from '@ionic/angular/standalone';
 import {
@@ -55,6 +59,7 @@ interface DayGroup {
     IonMenuButton,
     IonTitle,
     IonButton,
+    IonCheckbox,
     IonIcon,
     IonContent,
     IonSearchbar,
@@ -68,29 +73,63 @@ interface DayGroup {
   ],
   template: `
     <ion-header>
-      <ion-toolbar>
-        <ion-buttons slot="start">
-          <ion-menu-button class="mm-mobile-only"></ion-menu-button>
-        </ion-buttons>
-        <ion-title>Records</ion-title>
-        <ion-buttons slot="end">
-          <ion-button (click)="openRecurringModal()" aria-label="Recurring rules" title="Recurring rules">
-            <ion-icon slot="icon-only" name="repeat-outline"></ion-icon>
-          </ion-button>
-          <ion-button (click)="toggleSearch()" aria-label="Search records">
-            <ion-icon slot="icon-only" name="search-outline"></ion-icon>
-          </ion-button>
-          <ion-button (click)="showFilters.set(!showFilters())" aria-label="Filter records">
-            <ion-icon slot="icon-only" name="filter-outline"></ion-icon>
-          </ion-button>
-          <ion-button class="mm-desktop-only" (click)="openNewModal()">
-            <ion-icon slot="start" name="add"></ion-icon>
-            Add Record
-          </ion-button>
-        </ion-buttons>
-      </ion-toolbar>
+      @if (selectionMode()) {
+        <ion-toolbar class="selection-toolbar">
+          <ion-buttons slot="start">
+            <ion-button (click)="exitSelectionMode()" aria-label="Cancel selection" title="Cancel selection">
+              <ion-icon slot="icon-only" name="close"></ion-icon>
+            </ion-button>
+          </ion-buttons>
+          <ion-title>{{ selectedCount() }} selected</ion-title>
+          <ion-buttons slot="end">
+            <ion-button fill="clear" (click)="toggleSelectAllVisible()">
+              {{ allVisibleSelected() ? 'Clear' : 'Select All' }}
+            </ion-button>
+            <ion-button
+              fill="solid"
+              color="danger"
+              [disabled]="selectedCount() === 0"
+              (click)="confirmDeleteSelected()"
+              aria-label="Delete selected records"
+            >
+              <ion-icon slot="start" name="trash-outline"></ion-icon>
+              Delete
+            </ion-button>
+          </ion-buttons>
+        </ion-toolbar>
+      } @else {
+        <ion-toolbar>
+          <ion-buttons slot="start">
+            <ion-menu-button class="mm-mobile-only"></ion-menu-button>
+          </ion-buttons>
+          <ion-title>Records</ion-title>
+          <ion-buttons slot="end">
+            <ion-button (click)="openRecurringModal()" aria-label="Recurring rules" title="Recurring rules">
+              <ion-icon slot="icon-only" name="repeat-outline"></ion-icon>
+            </ion-button>
+            <ion-button
+              (click)="enterSelectionMode()"
+              [disabled]="store.filteredPeriodTransactions().length === 0"
+              aria-label="Select multiple records"
+              title="Select multiple records"
+            >
+              <ion-icon slot="icon-only" name="checkmark-circle-outline"></ion-icon>
+            </ion-button>
+            <ion-button (click)="toggleSearch()" aria-label="Search records">
+              <ion-icon slot="icon-only" name="search-outline"></ion-icon>
+            </ion-button>
+            <ion-button (click)="showFilters.set(!showFilters())" aria-label="Filter records">
+              <ion-icon slot="icon-only" name="filter-outline"></ion-icon>
+            </ion-button>
+            <ion-button class="mm-desktop-only" (click)="openNewModal()">
+              <ion-icon slot="start" name="add"></ion-icon>
+              Add Record
+            </ion-button>
+          </ion-buttons>
+        </ion-toolbar>
+      }
       <app-period-header
-        [showClearPeriod]="store.periodTransactions().length > 0"
+        [showClearPeriod]="!selectionMode() && store.periodTransactions().length > 0"
         (clearPeriod)="confirmClearPeriod()"
       ></app-period-header>
       <app-summary-strip></app-summary-strip>
@@ -221,10 +260,48 @@ interface DayGroup {
                 </div>
               </div>
             } @else {
+              @if (selectionMode()) {
+                <div class="selection-hint-bar mm-card">
+                  <span class="mm-muted">
+                    @if (selectedCount() === 0) {
+                      Tap records or day headers to select
+                    } @else {
+                      <strong>{{ selectedCount() }}</strong> record{{ selectedCount() === 1 ? '' : 's' }} selected
+                      &middot; Net:
+                      <strong
+                        [class.mm-amount-income]="selectedNetMinor() > 0"
+                        [class.mm-amount-expense]="selectedNetMinor() < 0"
+                      >
+                        {{ store.formatMoney(selectedNetMinor(), true) }}
+                      </strong>
+                    }
+                  </span>
+                  <ion-button size="small" fill="clear" (click)="toggleSelectAllVisible()">
+                    {{ allVisibleSelected() ? 'Deselect All' : 'Select All (' + store.filteredPeriodTransactions().length + ')' }}
+                  </ion-button>
+                </div>
+              }
+
               @for (day of groupedDays(); track day.dateKey) {
                 <div class="day-group mm-card">
                   <div class="day-header">
-                    <span class="day-title">{{ day.label }}</span>
+                    @if (selectionMode()) {
+                      <button
+                        type="button"
+                        class="day-title-select"
+                        (click)="toggleDaySelection(day)"
+                        [attr.aria-label]="'Select all records for ' + day.label"
+                      >
+                        <ion-checkbox
+                          class="passive-checkbox"
+                          [checked]="isDayFullySelected(day)"
+                          [indeterminate]="isDayPartiallySelected(day)"
+                        ></ion-checkbox>
+                        <span class="day-title">{{ day.label }}</span>
+                      </button>
+                    } @else {
+                      <span class="day-title">{{ day.label }}</span>
+                    }
                     <div class="day-header-actions">
                       <span
                         class="day-net"
@@ -233,17 +310,19 @@ interface DayGroup {
                       >
                         {{ store.formatMoney(day.netMinor, true) }}
                       </span>
-                      <ion-button
-                        fill="clear"
-                        size="small"
-                        color="danger"
-                        class="day-clear-btn"
-                        (click)="confirmClearDay(day)"
-                        aria-label="Clear day records"
-                        title="Clear all records for this day"
-                      >
-                        <ion-icon slot="icon-only" name="trash-outline"></ion-icon>
-                      </ion-button>
+                      @if (!selectionMode()) {
+                        <ion-button
+                          fill="clear"
+                          size="small"
+                          color="danger"
+                          class="day-clear-btn"
+                          (click)="confirmClearDay(day)"
+                          aria-label="Clear day records"
+                          title="Clear all records for this day"
+                        >
+                          <ion-icon slot="icon-only" name="trash-outline"></ion-icon>
+                        </ion-button>
+                      }
                     </div>
                   </div>
 
@@ -251,9 +330,22 @@ interface DayGroup {
                     @for (tx of day.items; track tx.id) {
                       <div
                         class="tx-row"
-                        [class.selected]="selectedTx()?.id === tx.id"
+                        [class.selected]="!selectionMode() && selectedTx()?.id === tx.id"
+                        [class.multi-selected]="selectionMode() && isRecordSelected(tx.id)"
+                        (pointerdown)="onRowPointerDown(tx, $event)"
+                        (pointermove)="onRowPointerMove($event)"
+                        (pointerup)="onRowPointerEnd()"
+                        (pointercancel)="onRowPointerEnd()"
+                        (pointerleave)="onRowPointerEnd()"
+                        (contextmenu)="onRowContextMenu($event)"
                         (click)="selectOrEdit(tx)"
                       >
+                        @if (selectionMode()) {
+                          <ion-checkbox
+                            class="tx-select-check passive-checkbox"
+                            [checked]="isRecordSelected(tx.id)"
+                          ></ion-checkbox>
+                        }
                         <div class="tx-icon" [style.background]="getTxColor(tx)">
                           <ion-icon [name]="getTxIcon(tx)"></ion-icon>
                         </div>
@@ -288,16 +380,19 @@ interface DayGroup {
                           <span class="tx-time mm-muted">{{ formatTime(tx.occurredAt) }}</span>
                         </div>
 
-                        <ion-button
-                          fill="clear"
-                          size="small"
-                          class="tx-detail-btn"
-                          (click)="$event.stopPropagation(); openRecordDetails(tx)"
-                          aria-label="In-detail breakdown"
-                          title="In-detail breakdown (Add / Edit items)"
-                        >
-                          <ion-icon slot="icon-only" name="list-outline"></ion-icon>
-                        </ion-button>
+                        @if (!selectionMode()) {
+                          <ion-button
+                            fill="clear"
+                            size="small"
+                            class="tx-detail-btn"
+                            (pointerdown)="$event.stopPropagation()"
+                            (click)="$event.stopPropagation(); openRecordDetails(tx)"
+                            aria-label="In-detail breakdown"
+                            title="In-detail breakdown (Add / Edit items)"
+                          >
+                            <ion-icon slot="icon-only" name="list-outline"></ion-icon>
+                          </ion-button>
+                        }
                       </div>
                     }
                   </div>
@@ -380,11 +475,13 @@ interface DayGroup {
         </div>
       </div>
 
-      <ion-fab slot="fixed" vertical="bottom" horizontal="end" class="mm-mobile-only mm-fab">
-        <ion-fab-button color="primary" (click)="openNewModal()" aria-label="Add transaction">
-          <ion-icon name="add"></ion-icon>
-        </ion-fab-button>
-      </ion-fab>
+      @if (!selectionMode()) {
+        <ion-fab slot="fixed" vertical="bottom" horizontal="end" class="mm-mobile-only mm-fab">
+          <ion-fab-button color="primary" (click)="openNewModal()" aria-label="Add transaction">
+            <ion-icon name="add"></ion-icon>
+          </ion-fab-button>
+        </ion-fab>
+      }
     </ion-content>
   `,
   styles: [`
@@ -425,6 +522,37 @@ interface DayGroup {
       gap: 12px;
       min-width: 0;
       width: 100%;
+    }
+    .selection-toolbar {
+      --background: color-mix(in srgb, var(--ion-color-primary) 10%, var(--mm-surface));
+      --border-color: var(--mm-border);
+    }
+    .selection-hint-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 12px;
+      font-size: 12px;
+      background: color-mix(in srgb, var(--ion-color-primary) 7%, var(--mm-surface));
+      border: 1px solid color-mix(in srgb, var(--ion-color-primary) 24%, var(--mm-border));
+    }
+    .day-title-select {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0;
+      border: none;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+      text-align: left;
+    }
+    .passive-checkbox {
+      pointer-events: none;
+      --size: 18px;
+      flex-shrink: 0;
     }
     .day-group {
       overflow: hidden;
@@ -469,6 +597,9 @@ interface DayGroup {
       border-bottom: 1px solid var(--mm-border);
       border-left: 3px solid transparent;
       cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
       transition: background 0.14s var(--mm-ease), border-color 0.14s var(--mm-ease), transform 0.12s var(--mm-ease);
     }
     .tx-row:last-child {
@@ -477,9 +608,13 @@ interface DayGroup {
     .tx-row:hover {
       background: color-mix(in srgb, var(--ion-color-primary) 6%, transparent);
     }
-    .tx-row.selected {
+    .tx-row.selected,
+    .tx-row.multi-selected {
       background: color-mix(in srgb, var(--ion-color-primary) 10%, transparent);
       border-left-color: var(--ion-color-primary);
+    }
+    .tx-select-check {
+      margin-right: 2px;
     }
     .tx-row:active {
       transform: scale(0.995);
@@ -778,12 +913,81 @@ interface DayGroup {
 export class RecordsPage {
   private readonly modalCtrl = inject(ModalController);
   private readonly toastCtrl = inject(ToastController);
+  private readonly platform = inject(Platform);
+  private readonly ngZone = inject(NgZone);
   readonly store = inject(FinanceStore);
+
+  private longPressTimer: ReturnType<typeof setTimeout> | null = null;
+  private longPressResetTimer: ReturnType<typeof setTimeout> | null = null;
+  private longPressTriggered = false;
+  private pressStartX = 0;
+  private pressStartY = 0;
+  private nativeBackHandle: PluginListenerHandle | null = null;
+  private backListenerToken = 0;
+  private lastBackHandledAt = 0;
+
+  constructor() {
+    const ionicBackSub = this.platform.backButton.subscribeWithPriority(90, (processNextHandler) => {
+      if (Date.now() - this.lastBackHandledAt < 350) {
+        return;
+      }
+      if (this.selectionMode()) {
+        this.lastBackHandledAt = Date.now();
+        this.ngZone.run(() => this.exitSelectionMode());
+        return;
+      }
+      processNextHandler();
+    });
+
+    inject(DestroyRef).onDestroy(() => {
+      this.clearLongPressTimer();
+      this.clearLongPressResetTimer();
+      this.unregisterNativeBackHandler();
+      ionicBackSub.unsubscribe();
+    });
+  }
+
+  ionViewWillLeave(): void {
+    if (this.selectionMode()) {
+      this.exitSelectionMode();
+    }
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (!this.selectionMode()) return;
+    if (typeof document !== 'undefined' && document.querySelector('ion-modal, ion-alert, ion-action-sheet, ion-popover')) {
+      return;
+    }
+    this.exitSelectionMode();
+  }
 
   readonly showSearch = signal(false);
   readonly showFilters = signal(false);
+  readonly selectionMode = signal(false);
+  readonly selectedIds = signal<Set<string>>(new Set());
   readonly selectedTx = signal<Transaction | null>(null);
   readonly inspectorAutoSync = signal(false);
+  readonly selectedTransactions = computed(() => {
+    const ids = this.selectedIds();
+    if (ids.size === 0) return [];
+    return this.store.filteredPeriodTransactions().filter((t) => ids.has(t.id));
+  });
+  readonly selectedCount = computed(() => this.selectedTransactions().length);
+  readonly selectedNetMinor = computed(() => {
+    let net = 0;
+    for (const tx of this.selectedTransactions()) {
+      if (tx.type === 'income') net += tx.amountMinor;
+      else if (tx.type === 'expense') net -= tx.amountMinor;
+    }
+    return net;
+  });
+  readonly allVisibleSelected = computed(() => {
+    const visible = this.store.filteredPeriodTransactions();
+    if (visible.length === 0) return false;
+    const ids = this.selectedIds();
+    return visible.every((t) => ids.has(t.id));
+  });
   readonly activeSelectedTx = computed(() => {
     const sel = this.selectedTx();
     if (!sel) return null;
@@ -860,7 +1064,169 @@ export class RecordsPage {
     return new Date(iso).toLocaleString();
   }
 
+  enterSelectionMode(initialIds?: string[]): void {
+    if (this.store.filteredPeriodTransactions().length === 0) return;
+    this.selectedIds.set(new Set(initialIds ?? []));
+    this.selectionMode.set(true);
+    this.registerNativeBackHandler();
+  }
+
+  exitSelectionMode(): void {
+    this.clearLongPressTimer();
+    this.clearLongPressResetTimer();
+    this.unregisterNativeBackHandler();
+    this.longPressTriggered = false;
+    this.selectionMode.set(false);
+    this.selectedIds.set(new Set());
+  }
+
+  private registerNativeBackHandler(): void {
+    if (!Capacitor.isNativePlatform() || this.nativeBackHandle) return;
+    const token = ++this.backListenerToken;
+    void App.addListener('backButton', () => {
+      if (!this.selectionMode()) return;
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('ion-modal, ion-alert, ion-action-sheet, ion-popover')
+      ) {
+        return;
+      }
+      this.lastBackHandledAt = Date.now();
+      this.ngZone.run(() => this.exitSelectionMode());
+    }).then((handle) => {
+      if (token !== this.backListenerToken || !this.selectionMode()) {
+        void handle.remove();
+        return;
+      }
+      this.nativeBackHandle = handle;
+    });
+  }
+
+  private unregisterNativeBackHandler(): void {
+    this.backListenerToken += 1;
+    if (this.nativeBackHandle) {
+      const handle = this.nativeBackHandle;
+      this.nativeBackHandle = null;
+      void handle.remove();
+    }
+  }
+
+  onRowPointerDown(tx: Transaction, event: PointerEvent): void {
+    if (this.selectionMode()) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    this.clearLongPressTimer();
+    this.clearLongPressResetTimer();
+    this.longPressTriggered = false;
+    this.pressStartX = event.clientX;
+    this.pressStartY = event.clientY;
+    this.longPressTimer = setTimeout(() => {
+      this.longPressTimer = null;
+      this.longPressTriggered = true;
+      this.enterSelectionMode([tx.id]);
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(20);
+      }
+    }, 450);
+  }
+
+  onRowPointerMove(event: PointerEvent): void {
+    if (!this.longPressTimer) return;
+    const dx = event.clientX - this.pressStartX;
+    const dy = event.clientY - this.pressStartY;
+    if (Math.hypot(dx, dy) > 10) {
+      this.clearLongPressTimer();
+    }
+  }
+
+  onRowPointerEnd(): void {
+    this.clearLongPressTimer();
+    if (this.longPressTriggered) {
+      this.clearLongPressResetTimer();
+      this.longPressResetTimer = setTimeout(() => {
+        this.longPressResetTimer = null;
+        this.longPressTriggered = false;
+      }, 80);
+    }
+  }
+
+  onRowContextMenu(event: Event): void {
+    event.preventDefault();
+  }
+
+  private clearLongPressTimer(): void {
+    if (this.longPressTimer !== null) {
+      clearTimeout(this.longPressTimer);
+      this.longPressTimer = null;
+    }
+  }
+
+  private clearLongPressResetTimer(): void {
+    if (this.longPressResetTimer !== null) {
+      clearTimeout(this.longPressResetTimer);
+      this.longPressResetTimer = null;
+    }
+  }
+
+  isRecordSelected(id: string): boolean {
+    return this.selectedIds().has(id);
+  }
+
+  toggleRecordSelection(id: string): void {
+    this.selectedIds.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  isDayFullySelected(day: DayGroup): boolean {
+    if (day.items.length === 0) return false;
+    const ids = this.selectedIds();
+    return day.items.every((tx) => ids.has(tx.id));
+  }
+
+  isDayPartiallySelected(day: DayGroup): boolean {
+    const ids = this.selectedIds();
+    let count = 0;
+    for (const tx of day.items) {
+      if (ids.has(tx.id)) count += 1;
+    }
+    return count > 0 && count < day.items.length;
+  }
+
+  toggleDaySelection(day: DayGroup): void {
+    const selectAllInDay = !this.isDayFullySelected(day);
+    this.selectedIds.update((prev) => {
+      const next = new Set(prev);
+      for (const tx of day.items) {
+        if (selectAllInDay) next.add(tx.id);
+        else next.delete(tx.id);
+      }
+      return next;
+    });
+  }
+
+  toggleSelectAllVisible(): void {
+    const visible = this.store.filteredPeriodTransactions();
+    if (visible.length === 0) return;
+    if (this.allVisibleSelected()) {
+      this.selectedIds.set(new Set());
+      return;
+    }
+    this.selectedIds.set(new Set(visible.map((t) => t.id)));
+  }
+
   selectOrEdit(tx: Transaction): void {
+    if (this.longPressTriggered) {
+      this.longPressTriggered = false;
+      this.clearLongPressResetTimer();
+      return;
+    }
+    if (this.selectionMode()) {
+      this.toggleRecordSelection(tx.id);
+      return;
+    }
     if (typeof window !== 'undefined' && window.innerWidth >= 992) {
       this.setInspectorSelection(tx);
       return;
@@ -1002,11 +1368,25 @@ export class RecordsPage {
     await this.presentClearDialog(day.items, 'Day Clear', day.label, 'Clear Day');
   }
 
+  async confirmDeleteSelected(): Promise<void> {
+    const selected = this.selectedTransactions();
+    if (selected.length === 0) return;
+    const label = `${selected.length} selected record${selected.length === 1 ? '' : 's'}`;
+    await this.presentClearDialog(
+      selected,
+      'Bulk Delete',
+      label,
+      'Delete Selected',
+      `Delete ${label}?`
+    );
+  }
+
   private async presentClearDialog(
     txs: readonly Transaction[],
     scopeTag: string,
     scopeLabel: string,
-    confirmLabel: string
+    confirmLabel: string,
+    customTitle?: string
   ): Promise<void> {
     if (txs.length === 0) return;
 
@@ -1021,7 +1401,7 @@ export class RecordsPage {
       component: ClearConfirmDialogComponent,
       cssClass: 'fynvo-confirm-modal',
       componentProps: {
-        title: `Clear ${scopeLabel}?`,
+        title: customTitle ?? `Clear ${scopeLabel}?`,
         scopeTag,
         scopeLabel,
         count: txs.length,
@@ -1034,19 +1414,24 @@ export class RecordsPage {
     await modal.present();
     const { role } = await modal.onDidDismiss();
     if (role === 'confirm') {
-      await this.executeClear(txs.map((t) => t.id), scopeLabel);
+      await this.executeClear(txs.map((t) => t.id), scopeLabel, scopeTag === 'Bulk Delete');
     }
   }
 
-  private async executeClear(ids: string[], scopeLabel: string): Promise<void> {
+  private async executeClear(ids: string[], scopeLabel: string, fromBulkDelete = false): Promise<void> {
     const idSet = new Set(ids);
     const removed = await this.store.deleteTransactions(ids);
     if (this.selectedTx() && idSet.has(this.selectedTx()!.id)) {
       this.selectedTx.set(null);
     }
+    if (fromBulkDelete || this.selectionMode()) {
+      this.exitSelectionMode();
+    }
     if (removed > 0) {
       const toast = await this.toastCtrl.create({
-        message: `Cleared ${removed} record${removed === 1 ? '' : 's'} from ${scopeLabel}.`,
+        message: fromBulkDelete
+          ? `Deleted ${removed} selected record${removed === 1 ? '' : 's'}.`
+          : `Cleared ${removed} record${removed === 1 ? '' : 's'} from ${scopeLabel}.`,
         duration: 2400,
         position: 'bottom'
       });

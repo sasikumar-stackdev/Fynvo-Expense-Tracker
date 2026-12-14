@@ -3,7 +3,7 @@ import { Router } from '@angular/router';
 import { App } from '@capacitor/app';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { ModalController, ToastController } from '@ionic/angular/standalone';
-import { CapturedDraft } from '@fynvo/shared';
+import { CapturedDraft, extractReceiptTimestampIso } from '@fynvo/shared';
 import { CaptureConfirmModalComponent } from '../features/capture-confirm-modal/capture-confirm-modal.component';
 import { SplitExpenseModalComponent } from '../features/splits/split-expense-modal.component';
 import { TransactionModalComponent } from '../features/transaction-modal/transaction-modal.component';
@@ -392,10 +392,11 @@ export class AutoCaptureService {
       return;
     }
 
+    const occurredAtIso = (isReceipt ? extractReceiptTimestampIso(clean) : null) ?? new Date().toISOString();
     const res = await this.store.ingestCapturedTextDetailed(
       clean,
       'notification',
-      new Date().toISOString(),
+      occurredAtIso,
       { allowBareReceiptAmount: isReceipt }
     );
     if (res.status === 'saved' && res.transaction) {

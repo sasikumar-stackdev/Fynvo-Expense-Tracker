@@ -10,6 +10,7 @@ import {
 } from '../utils/currency.js';
 import {
   advanceRecurringIsoDate,
+  extractReceiptTimestampIso,
   matchCategoryForText,
   parseTransactionText
 } from '../utils/transaction-parser.js';
@@ -171,6 +172,106 @@ describe('transaction parser & auto-categorizer', () => {
 
     const next = advanceRecurringIsoDate('2026-01-31T09:00:00.000Z', 'monthly');
     assert.equal(next.slice(0, 7), '2026-02');
+  });
+
+  it('handles UPI receipt OCR layouts for both income and expense without promo interference', () => {
+    const gpayPaidYou = parseTransactionText(
+      [
+        '[HERO_AMOUNT] ₹750',
+        'Rahul Kumar paid you',
+        '₹750',
+        'Completed',
+        '14 Dec 2026, 9:15 am',
+        'To: HDFC Bank ****1234',
+        'Google transaction ID CICAgK12345'
+      ].join('\n'),
+      { allowBareReceiptAmount: true }
+    );
+    assert.ok(gpayPaidYou);
+    assert.equal(gpayPaidYou.type, 'income');
+    assert.equal(gpayPaidYou.amountMinor, 75000);
+    assert.equal(gpayPaidYou.merchant, 'Rahul Kumar');
+
+    const gpayFromSender = parseTransactionText(
+      [
+        'From Kiran Patel',
+        '1,250.50',
+        'Completed',
+        'To: SBI A/C XX9012',
+        'UPI transaction ID 433998877665'
+      ].join('\n'),
+      { allowBareReceiptAmount: true }
+    );
+    assert.ok(gpayFromSender);
+    assert.equal(gpayFromSender.type, 'income');
+    assert.equal(gpayFromSender.amountMinor, 125050);
+    assert.equal(gpayFromSender.merchant, 'Kiran Patel');
+
+    const phonePeExpenseWithCashbackPromo = parseTransactionText(
+      [
+        'Transaction Successful',
+        '14 Dec 2026 at 09:20 PM',
+        'Paid to',
+        'Raju Tea Stall',
+        'Banking name : RAJU KUMAR',
+        '₹ 45',
+        'Debited from',
+        'HDFC Bank XX6026',
+        'Won ₹15 cashback on this payment',
+        'Scratch card expires soon'
+      ].join('\n'),
+      { allowBareReceiptAmount: true }
+    );
+    assert.ok(phonePeExpenseWithCashbackPromo);
+    assert.equal(phonePeExpenseWithCashbackPromo.type, 'expense');
+    assert.equal(phonePeExpenseWithCashbackPromo.amountMinor, 4500);
+    assert.equal(phonePeExpenseWithCashbackPromo.merchant, 'Raju Tea Stall');
+
+    const paytmIncome = parseTransactionText(
+      [
+        'Money Received',
+        '₹500',
+        'From: Meera Nair',
+        'Credited to Axis Bank XX4411',
+        'UPI Ref No 987654321012'
+      ].join('\n'),
+      { allowBareReceiptAmount: true }
+    );
+    assert.ok(paytmIncome);
+    assert.equal(paytmIncome.type, 'income');
+    assert.equal(paytmIncome.amountMinor, 50000);
+    assert.equal(paytmIncome.merchant, 'Meera Nair');
+
+    const croppedBill = parseTransactionText(
+      [
+        'Zomato Order',
+        'Subtotal ₹310.00',
+        'Grand Total ₹348.50',
+        'Paid'
+      ].join('\n'),
+      { allowBareReceiptAmount: true }
+    );
+    assert.ok(croppedBill);
+    assert.equal(croppedBill.type, 'expense');
+    assert.equal(croppedBill.amountMinor, 34850);
+
+    const failedTransfer = parseTransactionText(
+      'Transfer failed\n₹1,000\nTo: Amit',
+      { allowBareReceiptAmount: true }
+    );
+    assert.equal(failedTransfer, null);
+
+    const extractedTs = extractReceiptTimestampIso(
+      'Transaction Successful\n11 Dec 2026, 8:45 pm\nPaid to Cafe',
+      new Date('2026-12-14T10:00:00Z')
+    );
+    assert.ok(extractedTs);
+    const parsedDt = new Date(extractedTs);
+    assert.equal(parsedDt.getFullYear(), 2026);
+    assert.equal(parsedDt.getMonth(), 11);
+    assert.equal(parsedDt.getDate(), 11);
+    assert.equal(parsedDt.getHours(), 20);
+    assert.equal(parsedDt.getMinutes(), 45);
   });
 });
 
