@@ -1,5 +1,17 @@
-import { AppSettings, BackupPayload, GoalPot, SplitMember, Transaction } from '../models/entities.js';
+import { AppSettings, BackupPayload, FontPresetId, FontScale, GoalPot, SplitMember, Transaction } from '../models/entities.js';
 import { clampBackupMaxCopies } from './backup-schedule.js';
+
+const VALID_FONT_FAMILIES = new Set<FontPresetId>([
+  'jakarta',
+  'inter',
+  'manrope',
+  'poppins',
+  'dm-sans',
+  'space-grotesk',
+  'system'
+]);
+
+const VALID_FONT_SCALES = new Set<FontScale>(['compact', 'default', 'comfortable', 'large']);
 
 /**
  * Safely migrates v1.0 / older AppSettings records onto the v2.0 schema without losing user preferences.
@@ -38,6 +50,11 @@ export function migrateLegacySettings(
     typeof merged.monthlySafeSpendBaseMinor === 'number' && merged.monthlySafeSpendBaseMinor > 0
       ? Math.round(merged.monthlySafeSpendBaseMinor)
       : null;
+
+  merged.fontFamily =
+    merged.fontFamily && VALID_FONT_FAMILIES.has(merged.fontFamily) ? merged.fontFamily : 'jakarta';
+  merged.fontScale =
+    merged.fontScale && VALID_FONT_SCALES.has(merged.fontScale) ? merged.fontScale : 'default';
 
   return merged;
 }

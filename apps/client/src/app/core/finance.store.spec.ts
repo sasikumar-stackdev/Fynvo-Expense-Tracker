@@ -3,6 +3,7 @@ import { AutoBackupService } from './auto-backup.service';
 import { FinanceStore } from './finance.store';
 import { ImportService } from './import.service';
 import { PinService } from './pin.service';
+import { ACCENT_PRESETS, FONT_PRESETS, FONT_SCALES, ThemeService } from './theme.service';
 
 describe('FinanceStore & Automation', () => {
   let store: FinanceStore;
@@ -466,5 +467,60 @@ describe('FinanceStore & Automation', () => {
       new Date(Date.now() + 45_000).toISOString()
     );
     expect(hdfcCopy.status).toBe('duplicate');
+  });
+
+  it('applies all accent themes cleanly in both light and dark modes with readable contrast', () => {
+    const themeService = TestBed.inject(ThemeService);
+    const rootStyle = document.documentElement.style;
+
+    for (const preset of ACCENT_PRESETS) {
+      themeService.applyMode('light', preset.hex);
+      expect(themeService.isDark()).toBeFalse();
+      expect(document.documentElement.classList.contains('ion-palette-dark')).toBeFalse();
+      expect(rootStyle.getPropertyValue('color-scheme').trim()).toBe('light');
+      expect(rootStyle.getPropertyValue('--mm-accent-readable').trim().toLowerCase()).toBe(preset.hex.toLowerCase());
+      expect(rootStyle.getPropertyValue('--mm-header-bg')).toContain('gradient');
+
+      themeService.applyMode('dark', preset.hex);
+      expect(themeService.isDark()).toBeTrue();
+      expect(document.documentElement.classList.contains('ion-palette-dark')).toBeTrue();
+      expect(rootStyle.getPropertyValue('color-scheme').trim()).toBe('dark');
+      expect(rootStyle.getPropertyValue('--mm-accent-readable').trim().toLowerCase()).toBe(preset.darkPrimary.toLowerCase());
+      expect(rootStyle.getPropertyValue('--mm-header-bg')).toContain('gradient');
+    }
+
+    // Restore system theme after test
+    themeService.applyMode(
+      store.settings().themeMode,
+      store.settings().accentColor,
+      store.settings().fontFamily,
+      store.settings().fontScale
+    );
+  });
+
+  it('applies custom font families and reading scales to root typography CSS variables', async () => {
+    const themeService = TestBed.inject(ThemeService);
+    const rootStyle = document.documentElement.style;
+
+    for (const font of FONT_PRESETS) {
+      themeService.applyMode('light', ACCENT_PRESETS[0].hex, font.id, 'default');
+      expect(themeService.activeFontFamily()).toBe(font.id);
+      expect(rootStyle.getPropertyValue('--mm-font-sans').trim()).toBe(font.stack);
+      expect(rootStyle.getPropertyValue('--mm-font-num').trim()).toBe(font.stack);
+    }
+
+    for (const scale of FONT_SCALES) {
+      themeService.applyMode('dark', ACCENT_PRESETS[0].hex, 'inter', scale.id);
+      expect(themeService.activeFontScale()).toBe(scale.id);
+      expect(rootStyle.getPropertyValue('--mm-font-scale').trim()).toBe(String(scale.multiplier));
+    }
+
+    await store.updateSettings({ fontFamily: 'poppins', fontScale: 'comfortable' });
+    expect(store.settings().fontFamily).toBe('poppins');
+    expect(store.settings().fontScale).toBe('comfortable');
+    expect(themeService.activeFontFamily()).toBe('poppins');
+    expect(themeService.activeFontScale()).toBe('comfortable');
+
+    await store.updateSettings({ fontFamily: 'jakarta', fontScale: 'default' });
   });
 });

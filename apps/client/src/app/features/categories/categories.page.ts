@@ -234,7 +234,7 @@ const CATEGORY_COLORS = [
     .icon-choice.selected {
       border-color: var(--ion-color-primary);
       background: color-mix(in srgb, var(--ion-color-primary) 16%, transparent);
-      color: var(--ion-color-primary);
+      color: var(--mm-accent-readable);
     }
     .color-choice {
       width: 30px;

@@ -46,6 +46,35 @@ public final class CapturePipeline {
         }
 
         try {
+            String merchant = parsed.merchant;
+            String categoryId = parsed.categoryId;
+            String categoryName = parsed.categoryName;
+            String accountId = "";
+
+            String ruleHaystack = (title != null ? title : "") + " " + combinedText + " " + (merchant != null ? merchant : "");
+            JSONObject matchedRule = CaptureConfigStore.matchMerchantRule(appCtx, ruleHaystack);
+            if (matchedRule != null) {
+                String cleanName = matchedRule.optString("cleanName", "").trim();
+                if (!cleanName.isEmpty()) {
+                    merchant = cleanName;
+                }
+                String ruleCatId = matchedRule.optString("categoryId", "").trim();
+                if (!ruleCatId.isEmpty() && categories != null) {
+                    for (int i = 0; i < categories.length(); i++) {
+                        JSONObject cat = categories.optJSONObject(i);
+                        if (cat != null && ruleCatId.equals(cat.optString("id")) && parsed.type.equals(cat.optString("type"))) {
+                            categoryId = ruleCatId;
+                            categoryName = cat.optString("name", categoryName);
+                            break;
+                        }
+                    }
+                }
+                String ruleAccId = matchedRule.optString("accountId", "").trim();
+                if (!ruleAccId.isEmpty()) {
+                    accountId = ruleAccId;
+                }
+            }
+
             long ts = postTimeMs > 0 ? postTimeMs : System.currentTimeMillis();
             String itemId = UUID.randomUUID().toString();
             JSONObject entry = new JSONObject();
@@ -57,9 +86,12 @@ public final class CapturePipeline {
             entry.put("amountMinor", parsed.amountMinor);
             entry.put("amountDisplay", parsed.amountDisplay);
             entry.put("type", parsed.type);
-            entry.put("merchant", parsed.merchant);
-            entry.put("categoryId", parsed.categoryId);
-            entry.put("categoryName", parsed.categoryName);
+            entry.put("merchant", merchant);
+            entry.put("categoryId", categoryId);
+            entry.put("categoryName", categoryName);
+            if (!accountId.isEmpty()) {
+                entry.put("accountId", accountId);
+            }
             entry.put("resolution", "pending");
 
             CaptureConfigStore.enqueueItem(appCtx, entry);

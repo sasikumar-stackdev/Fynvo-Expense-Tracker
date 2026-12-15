@@ -19,6 +19,8 @@ export function createDefaultSettings(): AppSettings {
     decimalPlaces: 2,
     themeMode: 'system',
     accentColor: '#1b6b46',
+    fontFamily: 'jakarta',
+    fontScale: 'default',
     firstDayOfMonth: 1,
     firstDayOfWeek: 1,
     passcodeHash: null,

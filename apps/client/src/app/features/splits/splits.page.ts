@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   AlertController,
@@ -20,6 +20,7 @@ import {
   ToastController
 } from '@ionic/angular/standalone';
 import { DebtTransfer, SplitExpense, SplitGroup, SplitMember } from '@fynvo/shared';
+import { BackNavigationService } from '../../core/back-navigation.service';
 import { ExportService } from '../../core/export.service';
 import { FinanceStore } from '../../core/finance.store';
 import { SplitExpenseModalComponent } from './split-expense-modal.component';
@@ -689,7 +690,7 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
   `,
   styles: [`
     .splits-shell {
-      max-width: 720px;
+      max-width: 1040px;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
@@ -698,7 +699,7 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
     }
     .summary-strip {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
       gap: 10px;
     }
     .kpi-card {
@@ -710,10 +711,16 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
     .kpi-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; }
     .kpi-val { font-size: 16px; font-weight: 800; }
     .tab-toolbar {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
       gap: 8px;
+    }
+    @media (min-width: 520px) {
+      .tab-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+      }
     }
     .cards-stack {
       display: flex;
@@ -785,7 +792,7 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
     }
     .empty-ic {
       font-size: 40px;
-      color: var(--ion-color-primary);
+      color: var(--mm-accent-readable);
     }
     .detail-header-card, .section-card {
       padding: 14px;
@@ -894,7 +901,7 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
       height: 36px;
       border-radius: 10px;
       background: color-mix(in srgb, var(--ion-color-primary) 16%, var(--mm-surface));
-      color: var(--ion-color-primary);
+      color: var(--mm-accent-readable);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -1006,7 +1013,20 @@ export class SplitsPage {
   private readonly alertCtrl = inject(AlertController);
   private readonly toastCtrl = inject(ToastController);
   private readonly exportService = inject(ExportService);
+  private readonly backNav = inject(BackNavigationService);
   readonly store = inject(FinanceStore);
+
+  constructor() {
+    const unregister = this.backNav.registerHandler(95, () => {
+      if (!this.backNav.isRouteActive('/tabs/splits')) return false;
+      if (this.selectedGroup() || this.selectedFriend()) {
+        this.clearDetailSelection();
+        return true;
+      }
+      return false;
+    });
+    inject(DestroyRef).onDestroy(() => unregister());
+  }
   protected readonly String = String;
   protected readonly groupColors = GROUP_COLORS;
 

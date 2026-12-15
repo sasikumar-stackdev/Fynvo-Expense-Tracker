@@ -269,6 +269,7 @@ import { SplitExpenseModalComponent } from '../splits/split-expense-modal.compon
       border-radius: 10px;
       border: 1px solid var(--mm-border);
       background: var(--mm-surface);
+      color: var(--mm-text);
       cursor: pointer;
       min-height: 41px;
     }
@@ -391,14 +392,14 @@ import { SplitExpenseModalComponent } from '../splits/split-expense-modal.compon
     }
     .calc-btn.op {
       background: var(--mm-surface-elevated);
-      color: var(--ion-color-primary);
+      color: var(--mm-accent-readable);
     }
     .calc-btn.clear {
       color: var(--mm-expense);
     }
     .calc-btn.equals {
       background: color-mix(in srgb, var(--ion-color-primary) 16%, var(--mm-surface));
-      color: var(--ion-color-primary);
+      color: var(--mm-accent-readable);
     }
     .calc-btn.save-btn {
       grid-column: span 2;
@@ -431,7 +432,7 @@ import { SplitExpenseModalComponent } from '../splits/split-expense-modal.compon
       cursor: pointer;
     }
     .details-toggle-btn > ion-icon:first-child {
-      color: var(--ion-color-primary);
+      color: var(--mm-accent-readable);
       font-size: 16px;
     }
     .details-sum-chip {
@@ -459,6 +460,9 @@ export class TransactionModalComponent implements OnInit {
 
   @Input() existing?: Transaction;
   @Input() presetAccountId?: string;
+  @Input() presetToAccountId?: string;
+  @Input() presetAmountMinor?: number;
+  @Input() presetNote?: string;
   @Input() presetType?: TransactionType;
   @Input() presetDraft?: CapturedDraft;
 
@@ -534,7 +538,18 @@ export class TransactionModalComponent implements OnInit {
       this.txType.set(this.presetType ?? 'expense');
       const firstAcc = this.presetAccountId ?? accounts[0]?.id ?? '';
       this.accountId.set(firstAcc);
-      this.toAccountId.set(accounts.find((a) => a.id !== firstAcc)?.id ?? '');
+      this.toAccountId.set(
+        this.presetToAccountId ?? accounts.find((a) => a.id !== firstAcc)?.id ?? ''
+      );
+      if (this.presetAmountMinor && this.presetAmountMinor > 0) {
+        this.expression.set(
+          String(minorToMajor(this.presetAmountMinor, this.store.settings().decimalPlaces))
+        );
+        this.autoSyncItemsTotal.set(false);
+      }
+      if (this.presetNote) {
+        this.note.set(this.presetNote);
+      }
       const cats = this.availableCategories();
       this.categoryId.set(cats[0]?.id ?? '');
     }

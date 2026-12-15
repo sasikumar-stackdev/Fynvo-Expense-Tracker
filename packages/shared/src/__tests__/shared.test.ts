@@ -41,7 +41,13 @@ import {
   computeSafeToSpend,
   computeUpcomingRecurringExpenseMinor
 } from '../utils/goals-safe-spend.js';
-import { AppSettings, BackupPayload, Category, GoalPot, MerchantRule, RecurringRule, SplitExpense } from '../models/entities.js';
+import {
+  computeCreditCardSummary,
+  findSelfTransferCounterpart,
+  getCreditCardCycleBounds,
+  isCardBillPaymentText
+} from '../utils/credit-card.js';
+import { Account, AppSettings, BackupPayload, Category, GoalPot, MerchantRule, RecurringRule, SplitExpense, Transaction } from '../models/entities.js';
 
 describe('calculator', () => {
   it('evaluates basic arithmetic with operator precedence', () => {
@@ -410,6 +416,16 @@ describe('merchant clean name formatter & rule matching', () => {
     const matched = matchMerchantRule('UPI/43412/PAYTMQR28X/RAJU TEA', rules);
     assert.equal(matched?.id, 'r2');
     assert.equal(matched?.cleanName, 'Raju Chai');
+
+    const spacedAndHyphenated = matchMerchantRule('Verified Business Truecaller\nPaid ₹30 To RAJU-TEA\nNot You? Call 18002586161', rules);
+    assert.equal(spacedAndHyphenated?.id, 'r2');
+
+    const truecallerParsed = parseTransactionText(
+      'Verified by Truecaller HDFC Bank\nSent Rs.25.00\nFrom HDFC Bank A/C *6026\nTo FATTOUSH RESTAURANT AND G\nNot You? Call 18002586161/SMS BLOCK UPI to 7308080808'
+    );
+    assert.ok(truecallerParsed);
+    assert.equal(truecallerParsed.amountMinor, 2500);
+    assert.equal(truecallerParsed.merchant, 'FATTOUSH RESTAURANT AND G');
   });
 });
 
@@ -468,6 +484,26 @@ describe('v1.0 -> v2.0 upgrade migration compatibility', () => {
     assert.equal(migrated.passcodeHash, null);
     assert.equal(migrated.autoBackupFrequency, 'weekly');
     assert.equal(migrated.autoBackupMaxCopies, 5);
+    assert.equal(migrated.fontFamily, 'jakarta');
+    assert.equal(migrated.fontScale, 'default');
+
+    const withCustomFont = migrateLegacySettings(
+      { ...defaults, fontFamily: 'inter', fontScale: 'comfortable' },
+      defaults
+    );
+    assert.equal(withCustomFont.fontFamily, 'inter');
+    assert.equal(withCustomFont.fontScale, 'comfortable');
+
+    const withInvalidFont = migrateLegacySettings(
+      {
+        ...defaults,
+        fontFamily: 'nonexistent' as unknown as AppSettings['fontFamily'],
+        fontScale: 'huge' as unknown as AppSettings['fontScale']
+      },
+      defaults
+    );
+    assert.equal(withInvalidFont.fontFamily, 'jakarta');
+    assert.equal(withInvalidFont.fontScale, 'default');
 
     const v1Backup: BackupPayload = {
       version: 1,
@@ -587,5 +623,96 @@ describe('safe-to-spend & goal pots', () => {
     assert.equal(proj.remainingMinor, 1500000);
     assert.equal(proj.isCompleted, false);
     assert.equal(proj.estimatedMonthsAtAutoSave, 8);
+  });
+});
+
+describe('credit card billing cycles, utilization & self-transfer pairing', () => {
+  it('separates billed vs unbilled spend across custom statement cycle dates and flags >30% utilization', () => {
+    const now = new Date(2026, 11, 14, 12, 0, 0); // Dec 14, 2026
+    const card: Account = {
+      id: 'acc-cc',
+      name: 'HDFC Regalia',
+      icon: 'card-outline',
+      color: '#1976d2',
+      initialBalanceMinor: 0,
+      includeInTotal: true,
+      sortOrder: 2,
+      accountKind: 'credit_card',
+      creditLimitMinor: 10000000, // ₹1,00,000
+      statementDay: 15,
+      dueDay: 5,
+      updatedAt: '2026-11-01T00:00:00Z',
+      deletedAt: null
+    };
+
+    const bounds = getCreditCardCycleBounds(15, 5, now);
+    assert.equal(bounds.currentCycleStart.getMonth(), 10); // Nov 16
+    assert.equal(bounds.currentCycleStart.getDate(), 16);
+    assert.equal(bounds.currentCycleEnd.getMonth(), 11); // Dec 15
+    assert.equal(bounds.currentCycleEnd.getDate(), 15);
+    assert.equal(bounds.nextDueDate.getMonth(), 11); // Dec 5
+
+    const txs: Transaction[] = [
+      {
+        id: 't-prev',
+        type: 'expense',
+        amountMinor: 2500000, // ₹25,000 in prev cycle (Oct 20)
+        accountId: 'acc-cc',
+        toAccountId: null,
+        categoryId: 'c1',
+        note: 'Flight booking',
+        occurredAt: new Date(2026, 9, 20, 10, 0, 0).toISOString(),
+        updatedAt: '2026-10-20T10:00:00Z',
+        deletedAt: null
+      },
+      {
+        id: 't-curr',
+        type: 'expense',
+        amountMinor: 1000000, // ₹10,000 in current unbilled cycle (Dec 10)
+        accountId: 'acc-cc',
+        toAccountId: null,
+        categoryId: 'c1',
+        note: 'Dining',
+        occurredAt: new Date(2026, 11, 10, 20, 0, 0).toISOString(),
+        updatedAt: '2026-12-10T20:00:00Z',
+        deletedAt: null
+      }
+    ];
+
+    const balanceMinor = -3500000; // ₹35,000 owed total
+    const summary = computeCreditCardSummary(card, balanceMinor, txs, now);
+    assert.equal(summary.billedDueMinor, 2500000);
+    assert.equal(summary.unbilledSpendMinor, 1000000);
+    assert.equal(summary.availableCreditMinor, 6500000);
+    assert.equal(summary.utilizationPercent, 35);
+    assert.equal(summary.overThirtyPercent, true);
+    assert.equal(summary.utilizationLevel, 'high');
+    assert.equal(summary.isOverdue, true); // Dec 5 passed and ₹25k still unpaid
+
+    // Pair HDFC Savings debit with CC credit within 30 mins
+    const match = findSelfTransferCounterpart(
+      {
+        type: 'income',
+        amountMinor: 2500000,
+        accountId: 'acc-cc',
+        occurredAtIso: '2026-12-14T10:15:00.000Z'
+      },
+      [
+        {
+          id: 'tx-bank-debit',
+          type: 'expense',
+          amountMinor: 2500000,
+          accountId: 'acc-hdfc',
+          toAccountId: null,
+          categoryId: 'c-bill',
+          note: 'CRED Card Bill',
+          occurredAt: '2026-12-14T10:05:00.000Z',
+          updatedAt: '2026-12-14T10:05:00.000Z',
+          deletedAt: null
+        }
+      ]
+    );
+    assert.equal(match?.id, 'tx-bank-debit');
+    assert.equal(isCardBillPaymentText('Paid HDFC Credit Card Bill via CRED'), true);
   });
 });

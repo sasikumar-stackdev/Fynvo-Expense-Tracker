@@ -94,12 +94,19 @@ public class CaptureOverlayService extends Service {
                 return "Kotak Bank";
             case "com.rblbank.mobank":
                 return "RBL Bank";
+            case "com.truecaller":
+            case "com.truecaller.tc":
+                return "Truecaller";
+            case "com.microsoft.android.smsorganizer":
+                return "SMS Organizer";
             case "com.google.android.apps.messaging":
             case "com.samsung.android.messaging":
             case "com.oplus.mms":
             case "com.coloros.mms":
+            case "com.miui.mms":
+            case "com.xiaomi.mms":
             case "com.android.mms":
-            case "com.truecaller":
+            case "com.textra":
                 return "Bank SMS";
             default:
                 return "UPI / Bank";
@@ -165,6 +172,7 @@ public class CaptureOverlayService extends Service {
             String amountDisplay = item.optString("amountDisplay", "");
             String merchant = item.optString("merchant", "");
             String rawText = item.optString("text", "");
+            String initialAccountId = item.optString("accountId", "");
             String initialCategoryId = item.optString("categoryId", "");
 
             Context themed = new ContextThemeWrapper(appCtx, R.style.AppTheme_NoActionBar);
@@ -222,7 +230,9 @@ public class CaptureOverlayService extends Service {
                 String aid = acc.optString("id", "");
                 String aname = acc.optString("name", "");
                 if (aid.isEmpty() || aname.isEmpty()) continue;
-                if (selectedAccIdx == -1 && rawLower.contains(aname.toLowerCase(java.util.Locale.ROOT))) {
+                if (!initialAccountId.isEmpty() && aid.equals(initialAccountId)) {
+                    selectedAccIdx = accIds.size();
+                } else if (selectedAccIdx == -1 && rawLower.contains(aname.toLowerCase(java.util.Locale.ROOT))) {
                     selectedAccIdx = accIds.size();
                 }
                 if (aid.equals(defaultAccId)) {

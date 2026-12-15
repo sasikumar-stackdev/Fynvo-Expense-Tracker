@@ -254,8 +254,9 @@ export function matchMerchantRule(
   haystackText: string,
   rules: readonly MerchantRule[]
 ): MerchantRule | null {
-  const lower = haystackText.toLowerCase().trim();
+  const lower = haystackText.replace(/\s+/g, ' ').trim().toLowerCase();
   if (!lower) return null;
+  const compactHaystack = lower.replace(/[^a-z0-9]/g, '');
 
   const active = rules
     .filter((r) => !r.deletedAt && r.isActive && r.matchPattern.trim().length >= 2)
@@ -266,8 +267,12 @@ export function matchMerchantRule(
     );
 
   for (const rule of active) {
-    const pattern = rule.matchPattern.trim().toLowerCase();
+    const pattern = rule.matchPattern.replace(/\s+/g, ' ').trim().toLowerCase();
     if (lower.includes(pattern)) {
+      return rule;
+    }
+    const compactPattern = pattern.replace(/[^a-z0-9]/g, '');
+    if (compactPattern.length >= 4 && compactHaystack.includes(compactPattern)) {
       return rule;
     }
   }

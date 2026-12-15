@@ -16,6 +16,7 @@ public final class CaptureConfigStore {
     public static final String KEY_DECIMAL_PLACES = "decimal_places";
     public static final String KEY_CATEGORIES = "categories_json";
     public static final String KEY_ACCOUNTS = "accounts_json";
+    public static final String KEY_MERCHANT_RULES = "merchant_rules_json";
     public static final String KEY_DEFAULT_ACCOUNT_ID = "default_account_id";
     public static final String KEY_QUEUE = "queue";
     public static final String KEY_RESOLVED_MAP = "resolved_resolutions";
@@ -82,6 +83,44 @@ public final class CaptureConfigStore {
         return prefs(ctx).getString(KEY_DEFAULT_ACCOUNT_ID, "");
     }
 
+    public static JSONArray getMerchantRules(Context ctx) {
+        try {
+            return new JSONArray(prefs(ctx).getString(KEY_MERCHANT_RULES, "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static JSONObject matchMerchantRule(Context ctx, String haystackText) {
+        if (haystackText == null || haystackText.trim().isEmpty()) return null;
+        String lower = haystackText.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+        String compactHaystack = lower.replaceAll("[^a-z0-9]", "");
+        JSONArray rules = getMerchantRules(ctx);
+        JSONObject bestRule = null;
+        int bestLen = -1;
+        int bestHits = -1;
+
+        for (int i = 0; i < rules.length(); i++) {
+            JSONObject rule = rules.optJSONObject(i);
+            if (rule == null) continue;
+            String pattern = rule.optString("matchPattern", "").replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+            if (pattern.length() < 2) continue;
+            String compactPattern = pattern.replaceAll("[^a-z0-9]", "");
+            boolean matches = lower.contains(pattern)
+                || (compactPattern.length() >= 4 && compactHaystack.contains(compactPattern));
+            if (!matches) continue;
+
+            int specificity = pattern.length();
+            int hits = rule.optInt("hitCount", 0);
+            if (specificity > bestLen || (specificity == bestLen && hits > bestHits)) {
+                bestLen = specificity;
+                bestHits = hits;
+                bestRule = rule;
+            }
+        }
+        return bestRule;
+    }
+
     public static void saveConfig(
         Context ctx,
         boolean enabled,
@@ -93,7 +132,22 @@ public final class CaptureConfigStore {
         String accountsJson,
         String defaultAccountId
     ) {
-        prefs(ctx)
+        saveConfig(ctx, enabled, autoPost, popupEnabled, currencySymbol, decimalPlaces, categoriesJson, accountsJson, defaultAccountId, null);
+    }
+
+    public static void saveConfig(
+        Context ctx,
+        boolean enabled,
+        boolean autoPost,
+        boolean popupEnabled,
+        String currencySymbol,
+        int decimalPlaces,
+        String categoriesJson,
+        String accountsJson,
+        String defaultAccountId,
+        String merchantRulesJson
+    ) {
+        SharedPreferences.Editor ed = prefs(ctx)
             .edit()
             .putBoolean(KEY_ENABLED, enabled)
             .putBoolean(KEY_AUTO_POST, autoPost)
@@ -102,8 +156,11 @@ public final class CaptureConfigStore {
             .putInt(KEY_DECIMAL_PLACES, Math.max(0, decimalPlaces))
             .putString(KEY_CATEGORIES, categoriesJson != null ? categoriesJson : "[]")
             .putString(KEY_ACCOUNTS, accountsJson != null ? accountsJson : "[]")
-            .putString(KEY_DEFAULT_ACCOUNT_ID, defaultAccountId != null ? defaultAccountId : "")
-            .apply();
+            .putString(KEY_DEFAULT_ACCOUNT_ID, defaultAccountId != null ? defaultAccountId : "");
+        if (merchantRulesJson != null) {
+            ed.putString(KEY_MERCHANT_RULES, merchantRulesJson);
+        }
+        ed.apply();
     }
 
     public static void setPendingEditId(Context ctx, String id) {

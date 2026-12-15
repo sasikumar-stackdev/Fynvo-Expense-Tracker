@@ -157,10 +157,37 @@ import { TransactionModalComponent } from '../transaction-modal/transaction-moda
     .mobile-bottom-bar {
       flex-shrink: 0;
       border-top: 1px solid var(--mm-border);
-      --background: var(--mm-surface);
+      --background: color-mix(in srgb, var(--mm-surface) 94%, transparent);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      padding-bottom: env(safe-area-inset-bottom);
+      height: calc(58px + env(safe-area-inset-bottom));
     }
     .mobile-bottom-bar ion-tab-button {
-      transition: transform 0.16s var(--mm-ease);
+      --padding-top: 6px;
+      --padding-bottom: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      position: relative;
+      transition: transform 0.16s var(--mm-ease), color 0.16s var(--mm-ease);
+    }
+    .mobile-bottom-bar ion-tab-button::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 50%;
+      width: 0;
+      height: 3px;
+      border-radius: 0 0 4px 4px;
+      background: var(--ion-color-primary);
+      transform: translateX(-50%);
+      transition: width 0.2s var(--mm-ease);
+    }
+    .mobile-bottom-bar ion-tab-button.tab-selected::before {
+      width: 28px;
+    }
+    .mobile-bottom-bar ion-tab-button.tab-selected {
+      font-weight: 800;
     }
     .mobile-bottom-bar ion-tab-button.tab-selected ion-icon {
       transform: translateY(-2px) scale(1.08);
@@ -176,11 +203,11 @@ import { TransactionModalComponent } from '../transaction-modal/transaction-moda
       vertical-align: middle;
     }
     .brand-logo {
-      width: 26px;
-      height: 26px;
-      border-radius: 7px;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
       display: block;
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
     }
     .sidebar-shell {
       min-height: 100%;
@@ -193,7 +220,10 @@ import { TransactionModalComponent } from '../transaction-modal/transaction-moda
       display: flex;
       flex-direction: column;
       gap: 4px;
-      background: var(--mm-surface-elevated);
+      background:
+        radial-gradient(circle at top right, color-mix(in srgb, var(--ion-color-primary) 16%, transparent), transparent 65%),
+        var(--mm-surface-elevated);
+      border: 1px solid color-mix(in srgb, var(--ion-color-primary) 24%, var(--mm-border));
     }
     .wallet-label {
       font-size: 11px;
@@ -304,7 +334,7 @@ export class TabsLayoutComponent {
     { path: '/tabs/analysis', label: 'Analysis', icon: 'pie-chart-outline' },
     { path: '/tabs/budgets', label: 'Budgets & Goals', icon: 'calculator-outline' },
     { path: '/tabs/splits', label: 'Splits', icon: 'people-outline' },
-    { path: '/tabs/accounts', label: 'Accounts', icon: 'wallet-outline' },
+    { path: '/tabs/accounts', label: 'Accounts & Cards', icon: 'wallet-outline' },
     { path: '/tabs/categories', label: 'Categories', icon: 'layers-outline' },
     { path: '/tabs/settings', label: 'Settings & Sync', icon: 'settings-outline' }
   ];

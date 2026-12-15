@@ -240,7 +240,7 @@ import { createUuid } from '../core/seed';
       font-size: 13px;
     }
     .head-left ion-icon {
-      color: var(--ion-color-primary);
+      color: var(--mm-accent-readable);
       font-size: 16px;
     }
     .count-pill {

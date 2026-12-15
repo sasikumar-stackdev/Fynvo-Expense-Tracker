@@ -76,6 +76,13 @@ export interface AutoCapturePluginInterface {
     decimalPlaces: number;
     categories: Array<{ id: string; name: string; type: string }>;
     accounts: Array<{ id: string; name: string }>;
+    merchantRules?: Array<{
+      matchPattern: string;
+      cleanName: string;
+      categoryId: string | null;
+      accountId: string | null;
+      hitCount: number;
+    }>;
     defaultAccountId: string;
   }): Promise<void>;
   drainQueue(): Promise<{
@@ -138,6 +145,7 @@ export class AutoCaptureService {
         this.store.settings();
         this.store.activeCategories();
         this.store.activeAccounts();
+        this.store.activeMerchantRules();
         void this.syncNativeConfig();
       },
       { injector: this.injector }
@@ -272,6 +280,15 @@ export class AutoCaptureService {
           id: a.id,
           name: a.name
         })),
+        merchantRules: this.store.activeMerchantRules()
+          .filter((r) => r.isActive && !r.deletedAt)
+          .map((r) => ({
+            matchPattern: r.matchPattern,
+            cleanName: r.cleanName,
+            categoryId: r.categoryId,
+            accountId: r.accountId,
+            hitCount: r.hitCount
+          })),
         defaultAccountId: settings.defaultCaptureAccountId ?? ''
       });
     } catch {
@@ -461,15 +478,16 @@ export class AutoCaptureService {
 
   private async ingestQueueItem(item: CapturedNotificationItem) {
     const occurredAt = item.timestamp ? new Date(item.timestamp).toISOString() : new Date().toISOString();
+    const isExplicitApproval = item.resolution === 'approved';
     return this.store.ingestCapturedTextDetailed(item.text, 'notification', occurredAt, {
       draftId: item.id,
       resolution: item.resolution ?? 'pending',
-      categoryId: item.categoryId ? item.categoryId : undefined,
-      accountId: item.accountId ? item.accountId : undefined,
+      categoryId: isExplicitApproval ? (item.categoryId ? item.categoryId : undefined) : undefined,
+      accountId: isExplicitApproval ? (item.accountId ? item.accountId : undefined) : undefined,
       amountMinor: item.amountMinor,
       type: item.type,
-      merchant: item.merchant,
-      note: item.note
+      merchant: isExplicitApproval ? item.merchant : undefined,
+      note: isExplicitApproval ? item.note : undefined
     });
   }
 

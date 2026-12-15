@@ -63,7 +63,7 @@ import { PinService } from '../core/pin.service';
       margin: 0 auto 4px;
       border-radius: 50%;
       background: color-mix(in srgb, var(--ion-color-primary) 15%, transparent);
-      color: var(--ion-color-primary);
+      color: var(--mm-accent-readable);
       display: flex;
       align-items: center;
       justify-content: center;

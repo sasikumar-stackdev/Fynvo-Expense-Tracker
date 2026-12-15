@@ -224,7 +224,7 @@ import { FinanceStore } from '../../core/finance.store';
       display: flex;
       align-items: center;
       gap: 8px;
-      color: var(--ion-color-primary);
+      color: var(--mm-accent-readable);
     }
     .card-head strong {
       color: var(--mm-text);

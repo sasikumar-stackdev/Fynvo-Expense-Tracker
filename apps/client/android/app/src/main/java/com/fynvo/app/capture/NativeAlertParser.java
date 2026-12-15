@@ -60,8 +60,21 @@ public final class NativeAlertParser {
         Pattern.CASE_INSENSITIVE
     );
 
-    private static final Pattern MERCHANT_PATTERN = Pattern.compile(
-        "(?:paid\\s+to|sent\\s+to|trf\\s+to|\\bto\\b|\\bat\\b|\\bfrom\\b|\\bvia\\b|\\bon\\b)\\s+([A-Za-z0-9@&._\\- ]{2,36})",
+    private static final Pattern WRAPPER_NOISE_SEGMENT = Pattern.compile(
+        "\\b(?:verified\\s+(?:business|merchant|caller)|verified\\s+by\\s+truecaller|spam\\s+protection|not\\s+you\\?\\s*call[^.]*|sms\\s+block\\s+upi[^.]*|call\\s+1800[\\d-]+[^.]*)\\b",
+        Pattern.CASE_INSENSITIVE
+    );
+
+    private static final List<Pattern> ORDERED_MERCHANT_PATTERNS = Arrays.asList(
+        Pattern.compile("(?:paid\\s+to|sent\\s+to|trf\\s+to|\\bto)\\s+([A-Za-z0-9@&._\\- ]{2,40}?)(?=\\s+(?:via|using|from|on|for|ref|refno|upi|a\\/c|acct|avl|not\\s+you|\\.)|$)", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("(?:info\\s*:?\\s*(?:upi|imps|neft)\\/(?:[0-9]+\\/)?([A-Za-z0-9@&._\\- ]{2,40}?)(?=\\/|$))", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("\\bvpa\\s+([A-Za-z0-9._-]+@[A-Za-z0-9]+)", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("(?:\\bat\\b|\\bmerchant\\b)\\s+([A-Za-z0-9@&._\\- ]{2,40}?)(?=\\s+(?:via|using|from|on|for|ref|refno|upi|a\\/c|acct|avl|\\.)|$)", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("(?:\\bfrom\\b)\\s+([A-Za-z0-9@&._\\- ]{2,40}?)(?=\\s+(?:via|using|into|on|for|ref|refno|upi|a\\/c|acct|avl|\\.)|$)", Pattern.CASE_INSENSITIVE)
+    );
+
+    private static final Pattern NOISE_MERCHANT_CANDIDATE = Pattern.compile(
+        "^(?:bank|a/c|acct|x+\\d+|xxxx|\\*+\\d+|your|account|card|upi|truecaller|messages?|sms\\s*organizer|verified\\s*(?:business|merchant|caller)|block\\s*upi|1?800[\\d-]+)$|\\b(?:bank|a\\/c|acct|account)\\b|\\d{1,2}:\\d{2}(?:\\s*(?:am|pm))?",
         Pattern.CASE_INSENSITIVE
     );
 
@@ -219,11 +232,14 @@ public final class NativeAlertParser {
     }
 
     private static String extractMerchant(String text) {
-        Matcher m = MERCHANT_PATTERN.matcher(text);
-        while (m.find()) {
-            String candidate = m.group(1).replaceAll("(?i)\\s+(?:on|via|using|from|for|ref|refno|upi|a/c|acct|avl).*$", "").trim();
-            if (!candidate.isEmpty() && !candidate.matches("(?i)^(?:bank|a/c|acct|x+\\d+|xxxx|\\*+\\d+|your|account|card)$")) {
-                return candidate;
+        String cleaned = WRAPPER_NOISE_SEGMENT.matcher(text).replaceAll(" ").replaceAll("\\s+", " ").trim();
+        for (Pattern rx : ORDERED_MERCHANT_PATTERNS) {
+            Matcher m = rx.matcher(cleaned);
+            while (m.find()) {
+                String candidate = m.group(1).replaceAll("(?i)\\s+(?:on|via|using|from|for|ref|refno|upi|a/c|acct|avl|not\\s+you).*$", "").trim();
+                if (candidate.length() >= 2 && !NOISE_MERCHANT_CANDIDATE.matcher(candidate).find()) {
+                    return candidate;
+                }
             }
         }
         return text.length() > 36 ? text.substring(0, 36) + "..." : text;

@@ -1,8 +1,9 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, inject, Input, Output, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, EventEmitter, inject, Input, Output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { IonButton, IonIcon, IonPopover, IonList, IonItem, IonLabel } from '@ionic/angular/standalone';
 import { PeriodGranularity } from '@fynvo/shared';
+import { BackNavigationService } from '../core/back-navigation.service';
 import { FinanceStore } from '../core/finance.store';
 
 @Component({
@@ -74,7 +75,7 @@ import { FinanceStore } from '../core/finance.store';
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 6px 8px;
+      padding: 6px 10px;
       background: var(--mm-surface);
       border-bottom: 1px solid var(--mm-border);
     }
@@ -92,16 +93,17 @@ import { FinanceStore } from '../core/finance.store';
     .period-label-btn {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       min-width: 0;
+      max-width: calc(100% - 96px);
       background: var(--mm-surface-elevated);
       border: 1px solid var(--mm-border);
       color: var(--mm-text);
-      font-size: 14px;
+      font-size: clamp(12.5px, 3vw, 14px);
       font-weight: 700;
       cursor: pointer;
-      padding: 6px 12px;
-      border-radius: 22px;
+      padding: 6px 11px;
+      border-radius: 999px;
       transition: transform 0.15s var(--mm-ease), border-color 0.15s var(--mm-ease);
     }
     .period-label-btn > span:first-of-type {
@@ -146,6 +148,20 @@ import { FinanceStore } from '../core/finance.store';
 })
 export class PeriodHeaderComponent {
   readonly store = inject(FinanceStore);
+  private readonly backNav = inject(BackNavigationService);
+  private readonly elRef = inject(ElementRef<HTMLElement>);
+
+  constructor() {
+    const unregister = this.backNav.registerHandler(90, () => {
+      if (this.elRef.nativeElement.closest('.ion-page-hidden')) return false;
+      if (this.showCustomPicker()) {
+        this.showCustomPicker.set(false);
+        return true;
+      }
+      return false;
+    });
+    inject(DestroyRef).onDestroy(() => unregister());
+  }
   @Input() showClearPeriod = false;
   @Output() readonly clearPeriod = new EventEmitter<void>();
   readonly showCustomPicker = signal(false);

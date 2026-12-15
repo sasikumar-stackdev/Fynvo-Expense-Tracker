@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, Input, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, Input, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import {
@@ -14,6 +14,7 @@ import {
   IonToolbar
 } from '@ionic/angular/standalone';
 import { minorToMajor, parseMajorToMinor } from '@fynvo/shared';
+import { BackNavigationService } from '../core/back-navigation.service';
 import { FinanceStore } from '../core/finance.store';
 
 @Component({
@@ -673,7 +674,21 @@ import { FinanceStore } from '../core/finance.store';
 export class SafeSpendBannerComponent {
   readonly store = inject(FinanceStore);
   private readonly router = inject(Router);
+  private readonly backNav = inject(BackNavigationService);
+  private readonly elRef = inject(ElementRef<HTMLElement>);
   readonly Math = Math;
+
+  constructor() {
+    const unregister = this.backNav.registerHandler(85, () => {
+      if (this.elRef.nativeElement.closest('.ion-page-hidden')) return false;
+      if (this.expanded()) {
+        this.expanded.set(false);
+        return true;
+      }
+      return false;
+    });
+    inject(DestroyRef).onDestroy(() => unregister());
+  }
 
   @Input() compact = false;
 

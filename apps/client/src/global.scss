@@ -3,7 +3,33 @@
 @import '@fontsource/plus-jakarta-sans/600.css';
 @import '@fontsource/plus-jakarta-sans/700.css';
 @import '@fontsource/plus-jakarta-sans/800.css';
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/inter/600.css';
+@import '@fontsource/inter/700.css';
+@import '@fontsource/inter/800.css';
+@import '@fontsource/manrope/400.css';
+@import '@fontsource/manrope/500.css';
+@import '@fontsource/manrope/600.css';
+@import '@fontsource/manrope/700.css';
+@import '@fontsource/manrope/800.css';
+@import '@fontsource/poppins/400.css';
+@import '@fontsource/poppins/500.css';
+@import '@fontsource/poppins/600.css';
+@import '@fontsource/poppins/700.css';
+@import '@fontsource/poppins/800.css';
+@import '@fontsource/dm-sans/400.css';
+@import '@fontsource/dm-sans/500.css';
+@import '@fontsource/dm-sans/600.css';
+@import '@fontsource/dm-sans/700.css';
+@import '@fontsource/dm-sans/800.css';
+@import '@fontsource/space-grotesk/400.css';
+@import '@fontsource/space-grotesk/500.css';
+@import '@fontsource/space-grotesk/600.css';
+@import '@fontsource/space-grotesk/700.css';
+@import '@fontsource/jetbrains-mono/400.css';
 @import '@fontsource/jetbrains-mono/500.css';
+@import '@fontsource/jetbrains-mono/600.css';
 @import '@fontsource/jetbrains-mono/700.css';
 
 @import '@ionic/angular/css/core.css';
@@ -18,16 +44,77 @@
 @import '@ionic/angular/css/flex-utils.css';
 @import '@ionic/angular/css/palettes/dark.class.css';
 
+:root.ion-palette-dark,
+:root.ion-palette-dark.md,
+:root.ion-palette-dark.ios {
+  --ion-background-color: var(--mm-bg);
+  --ion-background-color-rgb: 11, 14, 19;
+  --ion-text-color: var(--mm-text);
+  --ion-text-color-rgb: 241, 245, 249;
+  --ion-card-background: var(--mm-surface);
+  --ion-item-background: var(--mm-surface);
+  --ion-toolbar-background: var(--mm-header-solid);
+  --ion-toolbar-color: var(--mm-header-text);
+  --ion-border-color: var(--mm-border);
+  --ion-tab-bar-background: var(--mm-surface);
+  --ion-tab-bar-background-focused: var(--mm-surface-elevated);
+  --ion-tab-bar-color: #94a3b8;
+  --ion-tab-bar-color-selected: var(--mm-accent-readable);
+  --ion-placeholder-color: var(--mm-text-muted);
+  --ion-color-secondary: #818cf8;
+  --ion-color-secondary-contrast: #0b0e13;
+  --ion-color-success: #16804b;
+  --ion-color-success-contrast: #ffffff;
+  --ion-color-warning: #fbbf24;
+  --ion-color-warning-contrast: #0b0e13;
+  --ion-color-danger: #dc2626;
+  --ion-color-danger-contrast: #ffffff;
+}
+
+:root.ion-palette-dark.ios ion-modal,
+:root.ion-palette-dark.md ion-modal {
+  --ion-background-color: var(--mm-bg);
+  --ion-toolbar-background: var(--mm-header-solid);
+  --ion-toolbar-border-color: var(--mm-border);
+}
+
 * {
   box-sizing: border-box;
 }
 
 body {
   font-family: var(--mm-font-sans);
+  font-size: var(--mm-text-base);
+  line-height: 1.48;
+  letter-spacing: -0.006em;
   background: var(--mm-bg);
   color: var(--mm-text);
+  text-rendering: optimizeLegibility;
+  font-kerning: normal;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+h1, h2, h3, h4, h5 {
+  font-family: var(--mm-font-sans);
+  color: var(--mm-text);
+  line-height: 1.24;
+  letter-spacing: -0.022em;
+  margin-top: 0;
+}
+
+h2 { font-weight: 800; }
+h3 { font-weight: 700; }
+h4 { font-weight: 800; }
+
+p {
+  line-height: 1.5;
+}
+
+code,
+pre,
+.mm-mono {
+  font-family: var(--mm-font-mono);
 }
 
 button,
@@ -35,24 +122,25 @@ input,
 select,
 textarea {
   font-family: inherit;
+  letter-spacing: -0.004em;
 }
 
 @keyframes mmPageEnter {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(10px) scale(0.992);
   }
 
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
 @keyframes mmCardRise {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.99);
+    transform: translateY(12px) scale(0.985);
   }
 
   to {
@@ -64,7 +152,7 @@ textarea {
 @keyframes mmPopIn {
   from {
     opacity: 0;
-    transform: scale(0.94);
+    transform: scale(0.93);
   }
 
   to {
@@ -73,59 +161,151 @@ textarea {
   }
 }
 
+@keyframes mmPulseSoft {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 32%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 0%, transparent);
+  }
+}
+
 .mm-card {
   background: var(--mm-surface);
   border: 1px solid var(--mm-border);
-  border-radius: 16px;
+  border-radius: 18px;
   box-shadow: var(--mm-shadow-sm);
-  transition: transform 0.18s var(--mm-ease), box-shadow 0.18s var(--mm-ease), border-color 0.18s var(--mm-ease);
+  transition: transform 0.2s var(--mm-ease), box-shadow 0.22s var(--mm-ease), border-color 0.2s var(--mm-ease), background-color 0.22s var(--mm-ease);
 }
 
 .mm-card-interactive:hover {
   transform: translateY(-2px);
   box-shadow: var(--mm-shadow-md);
-  border-color: color-mix(in srgb, var(--ion-color-primary) 40%, var(--mm-border));
+  border-color: color-mix(in srgb, var(--ion-color-primary) 38%, var(--mm-border));
+}
+
+.mm-card-interactive:active {
+  transform: scale(0.988);
+}
+
+button,
+.pill-tab,
+.filter-pill,
+.pot-primary-btn,
+.pot-secondary-btn,
+.cc-pay-btn,
+.cc-records-btn,
+.sts-goals-pill {
+  transition: transform 0.14s var(--mm-ease), background-color 0.18s var(--mm-ease), border-color 0.18s var(--mm-ease), box-shadow 0.18s var(--mm-ease);
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+/* Smooth staggered entrance for card lists */
+.cards-grid > *,
+.cc-grid > *,
+.accounts-grid > *,
+.unbudgeted-list > *,
+.ledger-column > .day-group {
+  animation: mmCardRise 0.34s var(--mm-ease) both;
+}
+
+.cards-grid > *:nth-child(2),
+.cc-grid > *:nth-child(2),
+.accounts-grid > *:nth-child(2),
+.ledger-column > .day-group:nth-child(2) { animation-delay: 0.04s; }
+
+.cards-grid > *:nth-child(3),
+.cc-grid > *:nth-child(3),
+.accounts-grid > *:nth-child(3),
+.ledger-column > .day-group:nth-child(3) { animation-delay: 0.08s; }
+
+.cards-grid > *:nth-child(4),
+.cc-grid > *:nth-child(4),
+.accounts-grid > *:nth-child(4),
+.ledger-column > .day-group:nth-child(4) { animation-delay: 0.12s; }
+
+.cards-grid > *:nth-child(n+5),
+.cc-grid > *:nth-child(n+5),
+.accounts-grid > *:nth-child(n+5),
+.ledger-column > .day-group:nth-child(n+5) { animation-delay: 0.15s; }
+
+.live-dot {
+  animation: mmPulseSoft 2.4s ease-in-out infinite;
+}
+
+.mm-input {
+  transition: border-color 0.16s var(--mm-ease), box-shadow 0.16s var(--mm-ease);
+}
+
+.mm-input:focus {
+  outline: none;
+  border-color: var(--ion-color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ion-color-primary) 16%, transparent);
 }
 
 .mm-num {
-  font-family: var(--mm-font-mono);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
+  font-family: var(--mm-font-num);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+  letter-spacing: -0.025em;
 }
 
 .mm-amount-income {
   color: var(--mm-income);
   font-weight: 700;
-  font-family: var(--mm-font-mono);
-  font-variant-numeric: tabular-nums;
+  font-family: var(--mm-font-num);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+  letter-spacing: -0.02em;
 }
 
 .mm-amount-expense {
   color: var(--mm-expense);
   font-weight: 700;
-  font-family: var(--mm-font-mono);
-  font-variant-numeric: tabular-nums;
+  font-family: var(--mm-font-num);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+  letter-spacing: -0.02em;
 }
 
 .mm-amount-transfer {
   color: var(--mm-transfer);
   font-weight: 700;
-  font-family: var(--mm-font-mono);
-  font-variant-numeric: tabular-nums;
+  font-family: var(--mm-font-num);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+  letter-spacing: -0.02em;
 }
 
 .mm-muted {
   color: var(--mm-text-muted);
+  line-height: 1.42;
+}
+
+.mm-eyebrow {
+  font-size: calc(11px * var(--mm-font-scale, 1));
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--mm-text-muted);
 }
 
 ion-split-pane {
-  --side-width: 256px;
-  --side-max-width: 276px;
+  --side-width: 264px;
+  --side-max-width: 282px;
   --border: 1px solid var(--mm-border);
 }
 
+ion-header ion-toolbar:first-child {
+  --background: transparent;
+  background: var(--mm-header-bg);
+}
+
 ion-toolbar {
-  --background: var(--mm-header-bg);
+  --background: var(--mm-header-solid);
   --color: var(--mm-header-text);
   --border-width: 0 !important;
   --min-height: 54px;
@@ -137,26 +317,174 @@ ion-toolbar {
 
 ion-title {
   font-family: var(--mm-font-sans);
-  font-size: 17px;
-  font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
+  font-size: calc(18px * var(--mm-font-scale, 1));
+  font-weight: 800;
+  line-height: 1.24;
+  letter-spacing: -0.022em;
   padding-inline: 8px;
   display: flex;
   align-items: center;
   min-height: 36px;
 }
 
+ion-searchbar {
+  --border-radius: 14px;
+  --box-shadow: var(--mm-shadow-sm);
+  --background: var(--mm-surface);
+  --color: var(--mm-text);
+  --placeholder-color: var(--mm-text-muted);
+  --icon-color: var(--mm-text-muted);
+  --clear-button-color: var(--mm-text-muted);
+  font-family: var(--mm-font-sans);
+}
+
+ion-select {
+  color: var(--mm-text);
+  --placeholder-color: var(--mm-text-muted);
+}
+
+select,
+select option {
+  background-color: var(--mm-surface);
+  color: var(--mm-text);
+}
+
+ion-alert,
+ion-action-sheet,
+ion-popover,
+ion-select-popover {
+  --background: var(--mm-surface);
+  --color: var(--mm-text);
+}
+
+ion-alert .alert-title,
+ion-alert .alert-sub-title,
+ion-alert .alert-message,
+ion-alert .alert-radio-label,
+ion-alert .alert-checkbox-label,
+ion-alert .alert-input {
+  color: var(--mm-text) !important;
+}
+
+ion-alert button.alert-button {
+  color: var(--mm-accent-readable) !important;
+}
+
+ion-header ion-toolbar:not(.selection-toolbar) ion-button[color="danger"] {
+  --color: #ffe4e6;
+  --background: rgba(0, 0, 0, 0.16);
+  --border-radius: 10px;
+}
+
+ion-header ion-toolbar.selection-toolbar {
+  background: var(--mm-surface) !important;
+  --background: var(--mm-surface) !important;
+  --color: var(--mm-text) !important;
+  color: var(--mm-text) !important;
+  --padding-start: 10px;
+  --padding-end: 10px;
+  --min-height: 56px;
+}
+
 ion-toolbar ion-buttons {
   align-items: center;
 }
 
-ion-toolbar ion-button {
+ion-toolbar:not(.selection-toolbar) ion-button {
+  --border-radius: 10px;
+  --color: var(--mm-header-text);
   font-family: var(--mm-font-sans);
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
   text-transform: none;
+}
+
+/* Global fintech button styling with guaranteed Light & Dark theme contrast */
+ion-content ion-button,
+.fynvo-confirm-modal ion-button,
+.records-container ion-button {
+  --border-radius: 12px;
+  --box-shadow: none;
+  font-family: var(--mm-font-sans);
+  font-weight: 700;
+  font-size: 13.5px;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  transition: transform 0.14s var(--mm-ease), filter 0.16s var(--mm-ease), opacity 0.16s var(--mm-ease);
+}
+
+ion-content ion-button:not(:has(> ion-icon[slot="icon-only"])),
+.fynvo-confirm-modal ion-button:not(:has(> ion-icon[slot="icon-only"])) {
+  --padding-top: 8px;
+  --padding-bottom: 8px;
+  --padding-start: 14px;
+  --padding-end: 14px;
+  min-height: 38px;
+}
+
+ion-content ion-button[size="small"]:not(:has(> ion-icon[slot="icon-only"])),
+.fynvo-confirm-modal ion-button[size="small"]:not(:has(> ion-icon[slot="icon-only"])) {
+  --border-radius: 10px;
+  --padding-top: 5px;
+  --padding-bottom: 5px;
+  --padding-start: 12px;
+  --padding-end: 12px;
+  font-size: 12.5px;
+  min-height: 32px;
+}
+
+ion-content ion-button:not([fill="outline"]):not([fill="clear"]):not([color="danger"]):not([color="success"]),
+.fynvo-confirm-modal .confirm-shell ion-button:not([fill="outline"]):not([fill="clear"]):not([color="danger"]) {
+  --background: var(--ion-color-primary);
+  --background-hover: var(--ion-color-primary-shade);
+  --color: #ffffff;
+  --box-shadow: 0 4px 12px color-mix(in srgb, var(--ion-color-primary) 26%, transparent);
+}
+
+ion-content ion-button[fill="outline"]:not([color="danger"]):not([color="success"]):not([color="secondary"]),
+.fynvo-confirm-modal .confirm-shell ion-button[fill="outline"]:not([color="danger"]) {
+  --border-width: 1.5px;
+  --border-color: color-mix(in srgb, var(--mm-accent-readable) 40%, var(--mm-border));
+  --background: color-mix(in srgb, var(--mm-accent-readable) 10%, var(--mm-surface));
+  --background-hover: color-mix(in srgb, var(--mm-accent-readable) 16%, var(--mm-surface));
+  --color: var(--mm-accent-readable);
+}
+
+ion-content ion-button[fill="outline"][color="secondary"] {
+  --border-width: 1.5px;
+  --border-color: color-mix(in srgb, var(--ion-color-secondary) 46%, var(--mm-border));
+  --background: color-mix(in srgb, var(--ion-color-secondary) 10%, var(--mm-surface));
+  --background-hover: color-mix(in srgb, var(--ion-color-secondary) 16%, var(--mm-surface));
+  --color: var(--ion-color-secondary);
+}
+
+ion-content ion-button[fill="clear"]:not([color="danger"]):not([color="success"]) {
+  --color: var(--mm-accent-readable);
+  --background-hover: color-mix(in srgb, var(--mm-accent-readable) 10%, transparent);
+}
+
+ion-content ion-button[fill="outline"][color="danger"],
+.fynvo-confirm-modal .confirm-shell ion-button[fill="outline"][color="danger"] {
+  --border-width: 1.5px;
+  --border-color: color-mix(in srgb, var(--mm-expense) 46%, var(--mm-border));
+  --background: color-mix(in srgb, var(--mm-expense) 10%, var(--mm-surface));
+  --color: var(--mm-expense);
+}
+
+ion-content ion-button[fill="clear"][color="danger"] {
+  --color: var(--mm-expense);
+}
+
+ion-content ion-button[fill="outline"][color="success"] {
+  --border-width: 1.5px;
+  --border-color: color-mix(in srgb, var(--mm-income) 46%, var(--mm-border));
+  --background: color-mix(in srgb, var(--mm-income) 10%, var(--mm-surface));
+  --color: var(--mm-income);
+}
+
+ion-content ion-button.button-disabled {
+  opacity: 0.45;
 }
 
 ion-modal ion-toolbar ion-buttons {

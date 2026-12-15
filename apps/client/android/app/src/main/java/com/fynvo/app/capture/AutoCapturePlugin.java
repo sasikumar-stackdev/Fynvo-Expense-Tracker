@@ -248,6 +248,7 @@ public class AutoCapturePlugin extends Plugin {
         int decimalPlaces = call.getInt("decimalPlaces", 2);
         JSArray categories = call.getArray("categories", new JSArray());
         JSArray accounts = call.getArray("accounts", new JSArray());
+        JSArray merchantRules = call.getArray("merchantRules", new JSArray());
         String defaultAccountId = call.getString("defaultAccountId", "");
 
         CaptureConfigStore.saveConfig(
@@ -259,7 +260,8 @@ public class AutoCapturePlugin extends Plugin {
             decimalPlaces,
             categories != null ? categories.toString() : "[]",
             accounts != null ? accounts.toString() : "[]",
-            defaultAccountId
+            defaultAccountId,
+            merchantRules != null ? merchantRules.toString() : "[]"
         );
         call.resolve();
     }

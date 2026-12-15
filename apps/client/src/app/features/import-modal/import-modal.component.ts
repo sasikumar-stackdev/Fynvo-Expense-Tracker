@@ -183,7 +183,7 @@ import { ImportService, LoadedStatementWorkbook, ParsedCsvRow } from '../../core
       padding: 4px 10px;
       border-radius: 999px;
       background: color-mix(in srgb, var(--ion-color-primary) 12%, transparent);
-      color: var(--ion-color-primary);
+      color: var(--mm-accent-readable);
       max-width: 100%;
       overflow: hidden;
       text-overflow: ellipsis;

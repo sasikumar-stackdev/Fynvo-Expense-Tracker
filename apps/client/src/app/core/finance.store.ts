@@ -1,6 +1,7 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
 import {
   Account,
+  AccountKind,
   advanceRecurringIsoDate,
   allocateEqualMinor,
   AppSettings,
@@ -12,21 +13,26 @@ import {
   CategoryType,
   cleanMerchantName,
   computeActiveGoalMonthlyReserveMinor,
+  computeCreditCardSummary,
   computeDedupeHash,
   computeLineItemsTotalMinor,
   computePairwiseBalancesForSelf,
   computeSafeToSpend,
   computeSimplifiedDebts,
   computeUpcomingRecurringExpenseMinor,
+  CreditCardSummary,
   DateRange,
   DebtTransfer,
   extractLearnPattern,
+  findSelfTransferCounterpart,
   formatMinorAmount,
   formatPeriodLabel,
   getMonthKey,
   getPeriodRange,
   GoalPot,
   GoalPotContribution,
+  isCardBillPaymentText,
+  isCreditCardAccount,
   matchAccountForText,
   matchCategoryForText,
   matchMerchantRule,
@@ -58,6 +64,7 @@ import { ThemeService } from './theme.service';
 export interface AccountWithBalance extends Account {
   balanceMinor: number;
   transactionCount: number;
+  creditCardSummary: CreditCardSummary | null;
 }
 
 export interface CategoryBreakdownItem {
@@ -343,12 +350,52 @@ export class FinanceStore {
       }
     }
 
-    return this.activeAccounts().map((acc) => ({
-      ...acc,
-      balanceMinor: balances.get(acc.id) ?? acc.initialBalanceMinor,
-      transactionCount: counts.get(acc.id) ?? 0
-    }));
+    const now = new Date();
+    const activeTx = this.activeTransactions();
+    return this.activeAccounts().map((acc) => {
+      const balanceMinor = balances.get(acc.id) ?? acc.initialBalanceMinor;
+      return {
+        ...acc,
+        balanceMinor,
+        transactionCount: counts.get(acc.id) ?? 0,
+        creditCardSummary: isCreditCardAccount(acc)
+          ? computeCreditCardSummary(acc, balanceMinor, activeTx, now)
+          : null
+      };
+    });
   });
+
+  readonly creditCardAccounts = computed(() =>
+    this.accountsWithBalances().filter((a) => isCreditCardAccount(a))
+  );
+
+  readonly standardAccounts = computed(() =>
+    this.accountsWithBalances().filter((a) => !isCreditCardAccount(a))
+  );
+
+  readonly totalCreditDebtMinor = computed(() =>
+    this.creditCardAccounts().reduce(
+      (sum, a) => sum + (a.creditCardSummary?.outstandingMinor ?? 0),
+      0
+    )
+  );
+
+  readonly totalCreditLimitMinor = computed(() =>
+    this.creditCardAccounts().reduce(
+      (sum, a) => sum + (a.creditCardSummary?.creditLimitMinor ?? 0),
+      0
+    )
+  );
+
+  readonly creditCardAlerts = computed(() =>
+    this.creditCardAccounts().filter(
+      (a) =>
+        a.creditCardSummary &&
+        (a.creditCardSummary.overThirtyPercent ||
+          a.creditCardSummary.isDueSoon ||
+          a.creditCardSummary.isOverdue)
+    )
+  );
 
   readonly totalNetWorthMinor = computed(() =>
     this.accountsWithBalances()
@@ -513,7 +560,12 @@ export class FinanceStore {
     this._merchantRules.set(merchantRules);
     this._goalPots.set(goalPots);
     this._settings.set(finalSettings);
-    this.theme.applyMode(finalSettings.themeMode, finalSettings.accentColor);
+    this.theme.applyMode(
+      finalSettings.themeMode,
+      finalSettings.accentColor,
+      finalSettings.fontFamily,
+      finalSettings.fontScale
+    );
     this._initialized.set(true);
 
     await this.processDueRecurringRules();
@@ -917,7 +969,7 @@ export class FinanceStore {
       return { status: 'duplicate' };
     }
 
-    const haystack = `${parsed.merchant} ${rawText}`;
+    const haystack = `${parsed.merchant} ${options?.merchant ?? ''} ${rawText}`;
     const matchedRule = matchMerchantRule(haystack, this.activeMerchantRules());
     const cleanedMerchant =
       matchedRule?.cleanName ||
@@ -929,9 +981,13 @@ export class FinanceStore {
       matchedRule?.accountId
         ? this.activeAccounts().find((a) => a.id === matchedRule.accountId)
         : undefined;
+    const isExplicitApproval = options?.resolution === 'approved';
     const account =
-      (options?.accountId ? this.activeAccounts().find((a) => a.id === options.accountId) : undefined) ??
+      (isExplicitApproval && options?.accountId
+        ? this.activeAccounts().find((a) => a.id === options.accountId)
+        : undefined) ??
       ruleAccount ??
+      (options?.accountId ? this.activeAccounts().find((a) => a.id === options.accountId) : undefined) ??
       matchAccountForText(rawText, this.activeAccounts(), this._settings().defaultCaptureAccountId);
 
     const ruleCategory =
@@ -947,8 +1003,9 @@ export class FinanceStore {
         parsed.type,
         this.activeCategories()
       );
-    const categoryId =
-      options?.categoryId !== undefined ? options.categoryId : (matchedCategory?.id ?? null);
+    const categoryId = isExplicitApproval
+      ? (options?.categoryId ?? matchedCategory?.id ?? null)
+      : (ruleCategory?.id ?? matchedCategory?.id ?? options?.categoryId ?? null);
     if (!account) return { status: 'ignored' };
 
     const fallbackCleanNote = parsed.note.replace(/\s*\(Auto-captured\)\s*/gi, '').trim();
@@ -959,22 +1016,43 @@ export class FinanceStore {
       parsed.note;
     const finalNote = options?.note?.trim() || defaultFormattedNote;
 
+    // Auto-detect Credit Card bill payment text from a Bank account and target Credit Card
+    const cardTarget = this.resolveCardBillTargetAccount(
+      parsed.type,
+      account.id,
+      `${rawText} ${finalNote}`
+    );
+    const effectiveType: TransactionType = cardTarget ? 'transfer' : parsed.type;
+    const effectiveToAccountId = cardTarget?.id ?? null;
+    const effectiveCategoryId = effectiveType === 'transfer' ? null : categoryId;
+
     if (
       options?.resolution === 'approved' ||
       (options?.resolution !== 'pending' &&
         this._settings().autoPostCaptured &&
         parsed.confidence === 'high')
     ) {
-      const transaction = await this.saveTransaction({
-        type: parsed.type,
-        amountMinor: parsed.amountMinor,
-        accountId: account.id,
-        toAccountId: null,
-        categoryId,
-        note: finalNote,
-        occurredAt: occurredAtIso
-      });
-      if (matchedRule) {
+      const pairedTx = !cardTarget
+        ? await this.tryPairSelfTransfer(
+            effectiveType,
+            parsed.amountMinor,
+            account.id,
+            finalNote,
+            occurredAtIso
+          )
+        : null;
+      const transaction =
+        pairedTx ??
+        (await this.saveTransaction({
+          type: effectiveType,
+          amountMinor: parsed.amountMinor,
+          accountId: account.id,
+          toAccountId: effectiveToAccountId,
+          categoryId: effectiveCategoryId,
+          note: finalNote,
+          occurredAt: occurredAtIso
+        }));
+      if (matchedRule && !pairedTx && effectiveType !== 'transfer') {
         await this.recordRuleMatchAndAutoSplit(transaction, matchedRule);
       }
       return { status: 'saved', transaction };
@@ -984,11 +1062,11 @@ export class FinanceStore {
       id: options?.draftId || createUuid(),
       source,
       rawText,
-      type: parsed.type,
+      type: effectiveType,
       amountMinor: parsed.amountMinor,
       accountId: account.id,
-      toAccountId: null,
-      categoryId,
+      toAccountId: effectiveToAccountId,
+      categoryId: effectiveCategoryId,
       merchant: cleanedMerchant || 'Auto-captured',
       note: finalNote,
       occurredAt: occurredAtIso,
@@ -1034,15 +1112,36 @@ export class FinanceStore {
         ? patch.categoryId
         : draft.categoryId;
 
-    const tx = await this.saveTransaction({
-      type: finalType,
-      amountMinor: draft.amountMinor,
-      accountId: finalAccountId,
-      toAccountId: draft.toAccountId,
-      categoryId: finalType === 'transfer' ? null : finalCategoryId,
-      note: cleanNote,
-      occurredAt: draft.occurredAt
-    });
+    const cardTarget = this.resolveCardBillTargetAccount(
+      finalType,
+      finalAccountId,
+      `${draft.rawText} ${cleanNote}`
+    );
+    const resolvedType: TransactionType = cardTarget ? 'transfer' : finalType;
+    const resolvedToAccountId = draft.toAccountId ?? cardTarget?.id ?? null;
+
+    const pairedTx =
+      resolvedType !== 'transfer'
+        ? await this.tryPairSelfTransfer(
+            resolvedType,
+            draft.amountMinor,
+            finalAccountId,
+            cleanNote,
+            draft.occurredAt
+          )
+        : null;
+
+    const tx =
+      pairedTx ??
+      (await this.saveTransaction({
+        type: resolvedType,
+        amountMinor: draft.amountMinor,
+        accountId: finalAccountId,
+        toAccountId: resolvedToAccountId,
+        categoryId: resolvedType === 'transfer' ? null : finalCategoryId,
+        note: cleanNote,
+        occurredAt: draft.occurredAt
+      }));
 
     const userCorrectedInPopup =
       finalType !== 'transfer' &&
@@ -1292,6 +1391,57 @@ export class FinanceStore {
     }
   }
 
+  private resolveCardBillTargetAccount(
+    type: TransactionType,
+    sourceAccountId: string,
+    text: string
+  ): Account | null {
+    if (type !== 'expense' || !isCardBillPaymentText(text)) return null;
+    const sourceAcc = this.activeAccounts().find((a) => a.id === sourceAccountId);
+    if (sourceAcc && isCreditCardAccount(sourceAcc)) return null;
+
+    const cards = this.activeAccounts().filter((a) => isCreditCardAccount(a) && a.id !== sourceAccountId);
+    if (cards.length === 0) return null;
+    const lower = text.toLowerCase();
+    const namedCard = cards.find((c) => lower.includes(c.name.toLowerCase()));
+    if (namedCard) return namedCard;
+    return cards.length === 1 ? cards[0]! : null;
+  }
+
+  private async tryPairSelfTransfer(
+    type: TransactionType,
+    amountMinor: number,
+    accountId: string,
+    note: string,
+    occurredAtIso: string
+  ): Promise<Transaction | null> {
+    if (type === 'transfer') return null;
+    const counterpart = findSelfTransferCounterpart(
+      { type, amountMinor, accountId, occurredAtIso },
+      this.activeTransactions()
+    );
+    if (!counterpart) return null;
+
+    const fromAccountId = type === 'expense' ? accountId : counterpart.accountId;
+    const toAccountId = type === 'expense' ? counterpart.accountId : accountId;
+    const toAcc = this.activeAccounts().find((a) => a.id === toAccountId);
+    const mergedNote =
+      toAcc && isCreditCardAccount(toAcc)
+        ? `${toAcc.name} Bill Payment`
+        : note || counterpart.note || 'Self Transfer';
+
+    return this.saveTransaction({
+      id: counterpart.id,
+      type: 'transfer',
+      amountMinor: counterpart.amountMinor,
+      accountId: fromAccountId,
+      toAccountId,
+      categoryId: null,
+      note: mergedNote,
+      occurredAt: counterpart.occurredAt
+    });
+  }
+
   async saveAccount(input: {
     id?: string;
     name: string;
@@ -1299,9 +1449,15 @@ export class FinanceStore {
     color: string;
     initialBalanceMinor: number;
     includeInTotal: boolean;
+    accountKind?: AccountKind;
+    creditLimitMinor?: number | null;
+    statementDay?: number | null;
+    dueDay?: number | null;
   }): Promise<Account> {
     const nowIso = new Date().toISOString();
     const existing = input.id ? this._accounts().find((a) => a.id === input.id) : undefined;
+    const accountKind = input.accountKind ?? existing?.accountKind ?? 'bank';
+    const isCard = accountKind === 'credit_card';
     const record: Account = {
       id: input.id ?? createUuid(),
       name: input.name.trim(),
@@ -1310,6 +1466,10 @@ export class FinanceStore {
       initialBalanceMinor: Math.round(input.initialBalanceMinor),
       includeInTotal: input.includeInTotal,
       sortOrder: existing?.sortOrder ?? this.activeAccounts().length + 1,
+      accountKind,
+      creditLimitMinor: isCard ? Math.max(0, Math.round(input.creditLimitMinor ?? 0)) : null,
+      statementDay: isCard ? (input.statementDay ?? 15) : null,
+      dueDay: isCard ? (input.dueDay ?? 5) : null,
       updatedAt: nowIso,
       deletedAt: null
     };
@@ -1390,7 +1550,7 @@ export class FinanceStore {
     const next: AppSettings = { ...this._settings(), ...patch };
     await this.storage.saveSettings(next);
     this._settings.set(next);
-    this.theme.applyMode(next.themeMode, next.accentColor);
+    this.theme.applyMode(next.themeMode, next.accentColor, next.fontFamily, next.fontScale);
   }
 
   createBackupPayload(): BackupPayload {
@@ -1440,7 +1600,12 @@ export class FinanceStore {
     this._merchantRules.set(normalized.merchantRules);
     this._goalPots.set(normalized.goalPots);
     this._settings.set(normalized.settings);
-    this.theme.applyMode(normalized.settings.themeMode, normalized.settings.accentColor);
+    this.theme.applyMode(
+      normalized.settings.themeMode,
+      normalized.settings.accentColor,
+      normalized.settings.fontFamily,
+      normalized.settings.fontScale
+    );
   }
 
   async saveMerchantRule(input: {

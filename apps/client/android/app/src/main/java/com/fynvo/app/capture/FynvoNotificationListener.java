@@ -60,6 +60,11 @@ public class FynvoNotificationListener extends NotificationListenerService {
         "in.org.npci.upiapp",                    // BHIM
         "com.dreamplug.androidapp",              // CRED
         "in.amazon.mShop.android.shopping",      // Amazon Pay
+        "com.mobikwik_new",                      // MobiKwik
+        "com.freecharge.android",                // Freecharge
+        "com.bajajfinserv.app",                  // Bajaj Finserv
+        "money.super.payments",                  // Super.money
+        "com.naviapp",                           // Navi UPI
         "com.snapwork.hdfc",                     // HDFC Bank
         "com.csam.icici.bank.imobile",           // ICICI iMobile
         "com.sbi.lotusintouch",                  // SBI YONO
@@ -69,6 +74,7 @@ public class FynvoNotificationListener extends NotificationListenerService {
         "com.idfcfirstbank.optimus",             // IDFC First
         "com.indusind.indusmobile",              // IndusInd
         "com.federalbank.fedmobile",             // FedMobile
+        "com.bankofbaroda.mconnect",             // Bank of Baroda
         "com.money2me.jupiter",                  // Jupiter
         "com.epifi.paisa",                       // Fi Money
         "indwin.c3.shareapp"                     // Slice
@@ -79,8 +85,16 @@ public class FynvoNotificationListener extends NotificationListenerService {
         "com.samsung.android.messaging",         // Samsung Messages
         "com.oplus.mms",                         // OnePlus / ColorOS Messages
         "com.coloros.mms",                       // ColorOS Messages
+        "com.miui.mms",                          // Xiaomi / MIUI Messages
+        "com.xiaomi.mms",                        // Xiaomi Messages
         "com.android.mms",                       // Stock / AOSP SMS
-        "com.truecaller"                         // Truecaller SMS
+        "com.truecaller",                        // Truecaller SMS
+        "com.truecaller.tc",                     // Truecaller variant
+        "com.microsoft.android.smsorganizer",    // Microsoft SMS Organizer
+        "com.textra",                            // Textra SMS
+        "org.smssecure.smssecure",               // Silence SMS
+        "com.sonyericsson.conversations",        // Sony Messages
+        "com.motorola.messaging"                 // Motorola Messages
     ));
 
     private static final Set<String> IGNORED_CATEGORIES = new HashSet<>(Arrays.asList(
@@ -107,7 +121,15 @@ public class FynvoNotificationListener extends NotificationListenerService {
         Pattern.CASE_INSENSITIVE
     );
     private static final Pattern FINANCIAL_CONTEXT_PATTERN = Pattern.compile(
-        "\\b(?:a/c|acct|account|upi|utr|rrn|neft|imps|rtgs|vpa|debited|credited|withdrawn|payment\\s+of|spent\\s+on|balance)\\b",
+        "\\b(?:a/c|acct|account|upi|utr|rrn|neft|imps|rtgs|vpa|debited|credited|withdrawn|payment\\s+of|spent\\s+on|balance|to\\s+[a-z0-9]|from\\s+[a-z0-9]|via\\s+[a-z0-9])\\b",
+        Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern WRAPPER_PREFIX_NOISE = Pattern.compile(
+        "(?:\\bverified\\s+(?:business|merchant|caller)\\b|\\bverified\\s+by\\s+truecaller\\b|\\bspam\\s+protection\\b|\\[\\s*truecaller\\s*\\]|\\btruecaller\\b\\s*[:\\-•|]?)",
+        Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern GENERIC_SMS_APP_TITLE = Pattern.compile(
+        "^(?:truecaller|messages?|sms\\s+organizer|spam\\s+protection|verified\\s+business)$",
         Pattern.CASE_INSENSITIVE
     );
 
@@ -149,24 +171,37 @@ public class FynvoNotificationListener extends NotificationListenerService {
         }
 
         String title = readCharSequence(extras, Notification.EXTRA_TITLE);
+        String titleBig = readCharSequence(extras, Notification.EXTRA_TITLE_BIG);
+        if (!titleBig.isEmpty() && titleBig.length() > title.length()) {
+            title = titleBig;
+        }
         String bigText = readCharSequence(extras, Notification.EXTRA_BIG_TEXT);
         String bodyText = readCharSequence(extras, Notification.EXTRA_TEXT);
-        String latestLineText = readLatestTextLine(extras);
-        String messagingText = readLatestMessagingStyleText(extras);
+        String joinedLinesText = readJoinedTextLines(extras);
+        String messagingText = readJoinedMessagingStyleText(extras);
+        String subText = readCharSequence(extras, Notification.EXTRA_SUB_TEXT);
+        String tickerText = notification.tickerText != null ? notification.tickerText.toString().trim() : "";
 
-        // Prefer MessagingStyle (used by Google Messages) -> BigText -> Text -> InboxStyle line
-        String mainBody = !messagingText.isEmpty()
-            ? messagingText
-            : (!bigText.isEmpty() ? bigText : (!bodyText.isEmpty() ? bodyText : latestLineText));
+        // Pick the richest body candidate across MessagingStyle, BigText, InboxStyle textLines, Text, and tickerText
+        String mainBody = pickBestBody(messagingText, bigText, joinedLinesText, bodyText, tickerText);
+        mainBody = WRAPPER_PREFIX_NOISE.matcher(mainBody).replaceAll(" ").replaceAll("\\s+", " ").trim();
+        String cleanTitle = WRAPPER_PREFIX_NOISE.matcher(title).replaceAll(" ").replaceAll("\\s+", " ").trim();
 
         if (mainBody.isEmpty() || SUMMARY_COUNT_PATTERN.matcher(mainBody).matches()) {
             return;
         }
-        if (PROMO_SENDER_PATTERN.matcher(title.trim().toUpperCase(Locale.ROOT)).matches()) {
+        if (PROMO_SENDER_PATTERN.matcher(cleanTitle.toUpperCase(Locale.ROOT)).matches()) {
             return;
         }
 
-        String combined = (title + " " + mainBody).replaceAll("\\s+", " ").trim();
+        boolean skipTitlePrefix = cleanTitle.isEmpty()
+            || GENERIC_SMS_APP_TITLE.matcher(cleanTitle).matches()
+            || mainBody.toLowerCase(Locale.ROOT).startsWith(cleanTitle.toLowerCase(Locale.ROOT));
+        String combinedRaw = skipTitlePrefix ? mainBody : (cleanTitle + " " + mainBody);
+        if (combinedRaw.length() < 12 && !subText.isEmpty()) {
+            combinedRaw = combinedRaw + " " + subText;
+        }
+        String combined = combinedRaw.replaceAll("\\s+", " ").trim();
         if (combined.length() < 8) {
             return;
         }
@@ -186,13 +221,31 @@ public class FynvoNotificationListener extends NotificationListenerService {
                 return;
             }
         } else {
-            // Other third-party apps must include currency AND explicit banking/UPI context
+            // Other third-party apps must include currency AND explicit banking/UPI/payee context
             if (!hasCurrency || !FINANCIAL_CONTEXT_PATTERN.matcher(combined).find()) {
                 return;
             }
         }
 
-        CapturePipeline.handleIncomingText(this, pkg, title, combined, sbn.getPostTime());
+        CapturePipeline.handleIncomingText(this, pkg, cleanTitle, combined, sbn.getPostTime());
+    }
+
+    private static String pickBestBody(String... candidates) {
+        String best = "";
+        int bestScore = -1;
+        for (String cand : candidates) {
+            if (cand == null) continue;
+            String trimmed = cand.trim();
+            if (trimmed.isEmpty() || SUMMARY_COUNT_PATTERN.matcher(trimmed).matches()) continue;
+            int score = Math.min(trimmed.length(), 400);
+            if (CURRENCY_PATTERN.matcher(trimmed).find()) score += 500;
+            if (TXN_VERB_PATTERN.matcher(trimmed).find()) score += 500;
+            if (score > bestScore) {
+                bestScore = score;
+                best = trimmed;
+            }
+        }
+        return best;
     }
 
     private static String readCharSequence(Bundle extras, String key) {
@@ -200,31 +253,39 @@ public class FynvoNotificationListener extends NotificationListenerService {
         return cs != null ? cs.toString().trim() : "";
     }
 
-    private static String readLatestTextLine(Bundle extras) {
+    private static String readJoinedTextLines(Bundle extras) {
         CharSequence[] textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
-        if (textLines != null && textLines.length > 0) {
-            CharSequence latest = textLines[textLines.length - 1];
-            if (latest != null) {
-                return latest.toString().trim();
-            }
+        if (textLines == null || textLines.length == 0) {
+            return "";
         }
-        return "";
+        StringBuilder sb = new StringBuilder();
+        for (CharSequence line : textLines) {
+            if (line == null) continue;
+            String s = line.toString().trim();
+            if (s.isEmpty() || SUMMARY_COUNT_PATTERN.matcher(s).matches()) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(s);
+        }
+        return sb.toString().trim();
     }
 
     @SuppressWarnings("deprecation")
-    private static String readLatestMessagingStyleText(Bundle extras) {
+    private static String readJoinedMessagingStyleText(Bundle extras) {
         Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
         if (messages == null || messages.length == 0) {
             return "";
         }
-        Parcelable last = messages[messages.length - 1];
-        if (last instanceof Bundle) {
-            Bundle msgBundle = (Bundle) last;
+        StringBuilder sb = new StringBuilder();
+        for (Parcelable p : messages) {
+            if (!(p instanceof Bundle)) continue;
+            Bundle msgBundle = (Bundle) p;
             CharSequence text = msgBundle.getCharSequence("text");
-            if (text != null) {
-                return text.toString().trim();
-            }
+            if (text == null) continue;
+            String s = text.toString().trim();
+            if (s.isEmpty()) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(s);
         }
-        return "";
+        return sb.toString().trim();
     }
 }

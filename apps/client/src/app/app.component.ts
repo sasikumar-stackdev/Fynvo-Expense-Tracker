@@ -7,6 +7,7 @@ import { TransactionType } from '@fynvo/shared';
 import { IonApp, IonSpinner, ModalController } from '@ionic/angular/standalone';
 import { AutoBackupService } from './core/auto-backup.service';
 import { AutoCaptureService } from './core/auto-capture.service';
+import { BackNavigationService } from './core/back-navigation.service';
 import { FinanceStore } from './core/finance.store';
 import { PinService } from './core/pin.service';
 import { WidgetBridgeService } from './core/widget-bridge.service';
@@ -49,6 +50,7 @@ export class AppComponent implements OnInit {
   readonly pinService = inject(PinService);
   private readonly autoBackup = inject(AutoBackupService);
   private readonly autoCapture = inject(AutoCaptureService);
+  private readonly backNav = inject(BackNavigationService);
   private readonly widgetBridge = inject(WidgetBridgeService);
   private readonly modalCtrl = inject(ModalController);
   private readonly router = inject(Router);
@@ -60,6 +62,7 @@ export class AppComponent implements OnInit {
     await this.store.init();
     await this.pinService.refreshDeviceSecuritySupport();
     this.pinService.evaluateStartupLock();
+    this.backNav.init();
     this.widgetBridge.init();
     await this.autoBackup.init();
     await this.autoCapture.init();

@@ -572,14 +572,14 @@ import { SafeSpendBannerComponent } from '../../shared/safe-spend-banner.compone
     .page-wrap {
       max-width: 1080px;
       margin: 0 auto;
-      padding: 14px 14px 36px;
+      padding: clamp(12px, 2vw, 18px) clamp(10px, 2.2vw, 18px) 36px;
       display: flex;
       flex-direction: column;
       gap: 16px;
     }
     .summary-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
       gap: 10px;
     }
     .summary-tile {
@@ -644,7 +644,7 @@ import { SafeSpendBannerComponent } from '../../shared/safe-spend-banner.compone
     }
     .cards-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(305px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 305px), 1fr));
       gap: 12px;
     }
     .budget-card {
@@ -814,7 +814,7 @@ import { SafeSpendBannerComponent } from '../../shared/safe-spend-banner.compone
     }
     .unbudgeted-list {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 285px), 1fr));
       gap: 10px;
     }
     .unbudgeted-row {

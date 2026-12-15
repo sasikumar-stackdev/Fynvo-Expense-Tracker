@@ -1,8 +1,6 @@
 import { CommonModule } from '@angular/common';
-import { Component, DestroyRef, HostListener, NgZone, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, HostListener, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { App } from '@capacitor/app';
-import { Capacitor, PluginListenerHandle } from '@capacitor/core';
 import {
   IonButton,
   IonButtons,
@@ -19,7 +17,6 @@ import {
   IonTitle,
   IonToolbar,
   ModalController,
-  Platform,
   ToastController
 } from '@ionic/angular/standalone';
 import {
@@ -30,6 +27,7 @@ import {
   TransactionLineItem,
   TransactionType
 } from '@fynvo/shared';
+import { BackNavigationService } from '../../core/back-navigation.service';
 import { FinanceStore } from '../../core/finance.store';
 import { createUuid } from '../../core/seed';
 import { ClearConfirmDialogComponent } from '../../shared/clear-confirm-dialog.component';
@@ -77,27 +75,52 @@ interface DayGroup {
     <ion-header>
       @if (selectionMode()) {
         <ion-toolbar class="selection-toolbar">
-          <ion-buttons slot="start">
-            <ion-button (click)="exitSelectionMode()" aria-label="Cancel selection" title="Cancel selection">
-              <ion-icon slot="icon-only" name="close"></ion-icon>
-            </ion-button>
-          </ion-buttons>
-          <ion-title>{{ selectedCount() }} selected</ion-title>
-          <ion-buttons slot="end">
-            <ion-button fill="clear" (click)="toggleSelectAllVisible()">
-              {{ allVisibleSelected() ? 'Clear' : 'Select All' }}
-            </ion-button>
-            <ion-button
-              fill="solid"
-              color="danger"
-              [disabled]="selectedCount() === 0"
-              (click)="confirmDeleteSelected()"
-              aria-label="Delete selected records"
-            >
-              <ion-icon slot="start" name="trash-outline"></ion-icon>
-              Delete
-            </ion-button>
-          </ion-buttons>
+          <div class="sel-bar-inner">
+            <div class="sel-bar-left">
+              <button
+                type="button"
+                class="sel-close-pill"
+                (click)="exitSelectionMode()"
+                aria-label="Cancel selection"
+                title="Cancel selection"
+              >
+                <ion-icon name="close"></ion-icon>
+              </button>
+              <div class="sel-count-copy">
+                <span class="sel-count-num">{{ selectedCount() }} selected</span>
+                @if (selectedCount() > 0) {
+                  <span
+                    class="sel-count-net mm-num"
+                    [class.mm-amount-income]="selectedNetMinor() > 0"
+                    [class.mm-amount-expense]="selectedNetMinor() < 0"
+                  >
+                    {{ store.formatMoney(selectedNetMinor(), true) }}
+                  </span>
+                }
+              </div>
+            </div>
+
+            <div class="sel-bar-actions">
+              <button
+                type="button"
+                class="sel-all-pill"
+                (click)="toggleSelectAllVisible()"
+              >
+                <ion-icon [name]="allVisibleSelected() ? 'close-circle-outline' : 'checkmark-done-outline'"></ion-icon>
+                <span>{{ allVisibleSelected() ? 'Clear' : 'Select All' }}</span>
+              </button>
+              <button
+                type="button"
+                class="sel-delete-pill"
+                [disabled]="selectedCount() === 0"
+                (click)="confirmDeleteSelected()"
+                aria-label="Delete selected records"
+              >
+                <ion-icon name="trash-outline"></ion-icon>
+                <span>Delete</span>
+              </button>
+            </div>
+          </div>
         </ion-toolbar>
       } @else {
         <ion-toolbar>
@@ -270,21 +293,14 @@ interface DayGroup {
                 <div class="selection-hint-bar mm-card">
                   <span class="mm-muted">
                     @if (selectedCount() === 0) {
-                      Tap records or day headers to select
+                      Tap records or day headers to select multiple entries
                     } @else {
-                      <strong>{{ selectedCount() }}</strong> record{{ selectedCount() === 1 ? '' : 's' }} selected
-                      &middot; Net:
-                      <strong
-                        [class.mm-amount-income]="selectedNetMinor() > 0"
-                        [class.mm-amount-expense]="selectedNetMinor() < 0"
-                      >
-                        {{ store.formatMoney(selectedNetMinor(), true) }}
-                      </strong>
+                      <strong>{{ selectedCount() }}</strong> of {{ store.filteredPeriodTransactions().length }} selected
                     }
                   </span>
-                  <ion-button size="small" fill="clear" (click)="toggleSelectAllVisible()">
+                  <button type="button" class="sel-hint-link" (click)="toggleSelectAllVisible()">
                     {{ allVisibleSelected() ? 'Deselect All' : 'Select All (' + store.filteredPeriodTransactions().length + ')' }}
-                  </ion-button>
+                  </button>
                 </div>
               }
 
@@ -494,7 +510,7 @@ interface DayGroup {
     .records-container {
       max-width: 1180px;
       margin: 0 auto;
-      padding: 12px 14px 88px;
+      padding: clamp(10px, 2vw, 18px) clamp(10px, 2.2vw, 18px) 92px;
       width: 100%;
       box-sizing: border-box;
       overflow-x: hidden;
@@ -504,7 +520,7 @@ interface DayGroup {
     }
     .filter-bar {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
       gap: 10px;
       padding: 12px;
       margin-bottom: 12px;
@@ -530,18 +546,110 @@ interface DayGroup {
       width: 100%;
     }
     .selection-toolbar {
-      --background: color-mix(in srgb, var(--ion-color-primary) 10%, var(--mm-surface));
+      background: var(--mm-surface) !important;
+      --background: var(--mm-surface);
+      --color: var(--mm-text);
       --border-color: var(--mm-border);
+      border-bottom: 2px solid var(--ion-color-primary);
+    }
+    .sel-bar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      min-height: 44px;
+    }
+    .sel-bar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .sel-close-pill {
+      width: 36px;
+      height: 36px;
+      border-radius: 11px;
+      border: 1px solid var(--mm-border);
+      background: var(--mm-surface-elevated);
+      color: var(--mm-text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .sel-count-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+    .sel-count-num {
+      font-size: calc(15px * var(--mm-font-scale, 1));
+      font-weight: 800;
+      letter-spacing: -0.015em;
+      color: var(--mm-text);
+      line-height: 1.2;
+    }
+    .sel-count-net {
+      font-size: calc(11.5px * var(--mm-font-scale, 1));
+      font-weight: 700;
+      color: var(--mm-text-muted);
+      line-height: 1.2;
+    }
+    .sel-bar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .sel-all-pill,
+    .sel-delete-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 11px;
+      font-size: calc(12.5px * var(--mm-font-scale, 1));
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .sel-all-pill {
+      border: 1.5px solid color-mix(in srgb, var(--mm-accent-readable) 40%, var(--mm-border));
+      background: color-mix(in srgb, var(--mm-accent-readable) 12%, var(--mm-surface));
+      color: var(--mm-accent-readable);
+    }
+    .sel-delete-pill {
+      border: 1px solid var(--mm-expense);
+      background: var(--mm-expense);
+      color: #ffffff;
+    }
+    .sel-delete-pill:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
     }
     .selection-hint-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 6px 12px;
-      font-size: 12px;
+      padding: 8px 12px;
+      font-size: calc(12px * var(--mm-font-scale, 1));
       background: color-mix(in srgb, var(--ion-color-primary) 7%, var(--mm-surface));
       border: 1px solid color-mix(in srgb, var(--ion-color-primary) 24%, var(--mm-border));
+    }
+    .sel-hint-link {
+      border: none;
+      background: transparent;
+      color: var(--mm-accent-readable);
+      font-size: calc(12px * var(--mm-font-scale, 1));
+      font-weight: 700;
+      cursor: pointer;
+      padding: 2px 4px;
     }
     .day-title-select {
       display: inline-flex;
@@ -569,11 +677,12 @@ interface DayGroup {
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 8px 14px;
+      padding: 9px 14px;
       background: var(--mm-surface-elevated);
       border-bottom: 1px solid var(--mm-border);
-      font-size: 13px;
-      font-weight: 700;
+      font-size: 12.5px;
+      font-weight: 800;
+      letter-spacing: 0.01em;
     }
     .day-header-actions {
       display: flex;
@@ -598,8 +707,8 @@ interface DayGroup {
     .tx-row {
       display: flex;
       align-items: center;
-      gap: 12px;
-      padding: 12px 14px;
+      gap: clamp(9px, 2vw, 12px);
+      padding: 11px clamp(10px, 2.5vw, 14px);
       border-bottom: 1px solid var(--mm-border);
       border-left: 3px solid transparent;
       cursor: pointer;
@@ -628,17 +737,19 @@ interface DayGroup {
     .tx-icon {
       width: 38px;
       height: 38px;
-      border-radius: 50%;
+      border-radius: 12px;
       color: #fff;
       display: flex;
       align-items: center;
       justify-content: center;
       font-size: 18px;
       flex-shrink: 0;
+      box-shadow: 0 3px 8px rgba(0, 0, 0, 0.12);
     }
     .tx-icon.large {
       width: 46px;
       height: 46px;
+      border-radius: 14px;
       font-size: 22px;
     }
     .tx-meta {
@@ -652,8 +763,10 @@ interface DayGroup {
       min-width: 0;
     }
     .tx-title {
-      font-size: 14px;
-      font-weight: 600;
+      font-size: calc(14.5px * var(--mm-font-scale, 1));
+      font-weight: 700;
+      letter-spacing: -0.012em;
+      line-height: 1.3;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -680,7 +793,8 @@ interface DayGroup {
       color: var(--mm-text-muted);
     }
     .tx-subtitle {
-      font-size: 12px;
+      font-size: calc(12.5px * var(--mm-font-scale, 1));
+      line-height: 1.35;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -690,13 +804,16 @@ interface DayGroup {
       display: flex;
       flex-direction: column;
       gap: 2px;
+      flex-shrink: 0;
     }
     .tx-amount {
-      font-size: 15px;
-      font-variant-numeric: tabular-nums;
+      font-size: calc(15px * var(--mm-font-scale, 1));
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums lining-nums;
     }
     .tx-time {
-      font-size: 11px;
+      font-size: calc(11px * var(--mm-font-scale, 1));
     }
     .empty-state {
       padding: 28px 16px;
@@ -714,7 +831,7 @@ interface DayGroup {
       height: 64px;
       border-radius: 20px;
       background: color-mix(in srgb, var(--ion-color-primary) 12%, transparent);
-      color: var(--ion-color-primary);
+      color: var(--mm-accent-readable);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -782,7 +899,7 @@ interface DayGroup {
     }
     .empty-inspector ion-icon {
       font-size: 40px;
-      color: var(--ion-color-primary);
+      color: var(--mm-accent-readable);
     }
     .net-worth-val {
       font-size: 26px;
@@ -919,8 +1036,7 @@ interface DayGroup {
 export class RecordsPage {
   private readonly modalCtrl = inject(ModalController);
   private readonly toastCtrl = inject(ToastController);
-  private readonly platform = inject(Platform);
-  private readonly ngZone = inject(NgZone);
+  private readonly backNav = inject(BackNavigationService);
   readonly store = inject(FinanceStore);
 
   private longPressTimer: ReturnType<typeof setTimeout> | null = null;
@@ -928,28 +1044,33 @@ export class RecordsPage {
   private longPressTriggered = false;
   private pressStartX = 0;
   private pressStartY = 0;
-  private nativeBackHandle: PluginListenerHandle | null = null;
-  private backListenerToken = 0;
-  private lastBackHandledAt = 0;
 
   constructor() {
-    const ionicBackSub = this.platform.backButton.subscribeWithPriority(90, (processNextHandler) => {
-      if (Date.now() - this.lastBackHandledAt < 350) {
-        return;
-      }
+    const unregisterBack = this.backNav.registerHandler(100, () => {
+      if (!this.backNav.isRouteActive('/tabs/records')) return false;
       if (this.selectionMode()) {
-        this.lastBackHandledAt = Date.now();
-        this.ngZone.run(() => this.exitSelectionMode());
-        return;
+        this.exitSelectionMode();
+        return true;
       }
-      processNextHandler();
+      if (this.showSearch()) {
+        this.toggleSearch();
+        return true;
+      }
+      if (this.showFilters()) {
+        this.showFilters.set(false);
+        return true;
+      }
+      if (this.selectedTx()) {
+        this.selectedTx.set(null);
+        return true;
+      }
+      return false;
     });
 
     inject(DestroyRef).onDestroy(() => {
       this.clearLongPressTimer();
       this.clearLongPressResetTimer();
-      this.unregisterNativeBackHandler();
-      ionicBackSub.unsubscribe();
+      unregisterBack();
     });
   }
 
@@ -1074,47 +1195,14 @@ export class RecordsPage {
     if (this.store.filteredPeriodTransactions().length === 0) return;
     this.selectedIds.set(new Set(initialIds ?? []));
     this.selectionMode.set(true);
-    this.registerNativeBackHandler();
   }
 
   exitSelectionMode(): void {
     this.clearLongPressTimer();
     this.clearLongPressResetTimer();
-    this.unregisterNativeBackHandler();
     this.longPressTriggered = false;
     this.selectionMode.set(false);
     this.selectedIds.set(new Set());
-  }
-
-  private registerNativeBackHandler(): void {
-    if (!Capacitor.isNativePlatform() || this.nativeBackHandle) return;
-    const token = ++this.backListenerToken;
-    void App.addListener('backButton', () => {
-      if (!this.selectionMode()) return;
-      if (
-        typeof document !== 'undefined' &&
-        document.querySelector('ion-modal, ion-alert, ion-action-sheet, ion-popover')
-      ) {
-        return;
-      }
-      this.lastBackHandledAt = Date.now();
-      this.ngZone.run(() => this.exitSelectionMode());
-    }).then((handle) => {
-      if (token !== this.backListenerToken || !this.selectionMode()) {
-        void handle.remove();
-        return;
-      }
-      this.nativeBackHandle = handle;
-    });
-  }
-
-  private unregisterNativeBackHandler(): void {
-    this.backListenerToken += 1;
-    if (this.nativeBackHandle) {
-      const handle = this.nativeBackHandle;
-      this.nativeBackHandle = null;
-      void handle.remove();
-    }
   }
 
   onRowPointerDown(tx: Transaction, event: PointerEvent): void {

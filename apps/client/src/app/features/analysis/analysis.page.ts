@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { AfterViewInit, Component, computed, effect, ElementRef, inject, OnDestroy, signal, ViewChild } from '@angular/core';
+import { AfterViewInit, Component, computed, effect, ElementRef, inject, OnDestroy, signal, untracked, ViewChild } from '@angular/core';
 import {
   IonButtons,
   IonContent,
@@ -13,6 +13,7 @@ import {
 } from '@ionic/angular/standalone';
 import { Chart } from 'chart.js/auto';
 import { FinanceStore } from '../../core/finance.store';
+import { ThemeService } from '../../core/theme.service';
 import { PeriodHeaderComponent } from '../../shared/period-header.component';
 import { SummaryStripComponent } from '../../shared/summary-strip.component';
 
@@ -58,10 +59,41 @@ type AnalysisMode = 'expense_overview' | 'income_overview' | 'cash_flow' | 'acco
 
         <div class="analysis-grid">
           <div class="chart-card mm-card">
-            <h3>{{ chartTitle() }}</h3>
+            <div class="chart-head">
+              <h3>{{ chartTitle() }}</h3>
+              @if ((mode() === 'expense_overview' || mode() === 'income_overview') && hiddenCategoryIds().size > 0) {
+                <button type="button" class="reset-legend-btn" (click)="showAllCategories()">
+                  Show all ({{ activeBreakdown().length }})
+                </button>
+              }
+            </div>
             <div class="canvas-box">
               <canvas #chartCanvas></canvas>
             </div>
+
+            @if ((mode() === 'expense_overview' || mode() === 'income_overview') && activeBreakdown().length > 0) {
+              <div class="legend-section">
+                <div class="legend-hint mm-muted">Tap a category to hide or show it on the chart</div>
+                <div class="chart-legend-grid">
+                  @for (row of activeBreakdown(); track row.category.id; let idx = $index) {
+                    <button
+                      type="button"
+                      class="legend-pill"
+                      [class.is-hidden]="isCategoryHidden(row.category.id)"
+                      (click)="toggleCategorySlice(row.category.id, idx)"
+                    >
+                      <span class="legend-swatch" [style.background]="row.category.color"></span>
+                      <span class="legend-name">{{ row.category.name }}</span>
+                      <span class="legend-pct">{{ row.percentage.toFixed(0) }}%</span>
+                      <ion-icon
+                        class="legend-eye"
+                        [name]="isCategoryHidden(row.category.id) ? 'eye-off-outline' : 'eye-outline'"
+                      ></ion-icon>
+                    </button>
+                  }
+                </div>
+              </div>
+            }
           </div>
 
           <div class="breakdown-card mm-card">
@@ -136,32 +168,110 @@ type AnalysisMode = 'expense_overview' | 'income_overview' | 'cash_flow' | 'acco
     .page-wrap {
       max-width: 1120px;
       margin: 0 auto;
-      padding: 14px;
+      padding: clamp(12px, 2vw, 18px) clamp(10px, 2.2vw, 18px) 32px;
       display: flex;
       flex-direction: column;
       gap: 14px;
     }
     .analysis-grid {
       display: grid;
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
       gap: 14px;
     }
     @media (min-width: 900px) {
       .analysis-grid {
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       }
     }
     .chart-card, .breakdown-card {
-      padding: 16px;
+      padding: clamp(14px, 2vw, 18px);
+      border-radius: 18px;
+      min-width: 0;
     }
     .chart-card h3, .breakdown-card h3 {
       margin: 0 0 12px;
       font-size: 16px;
+      font-weight: 800;
+    }
+    .chart-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .chart-head h3 {
+      margin: 0;
+    }
+    .reset-legend-btn {
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--mm-accent-readable) 36%, var(--mm-border));
+      background: color-mix(in srgb, var(--mm-accent-readable) 10%, var(--mm-surface));
+      color: var(--mm-accent-readable);
+      font-size: 11.5px;
       font-weight: 700;
+      cursor: pointer;
     }
     .canvas-box {
       position: relative;
-      height: 290px;
+      height: clamp(220px, 30vh, 270px);
+    }
+    .legend-section {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--mm-border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .legend-hint {
+      font-size: 11.5px;
+    }
+    .chart-legend-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+    .legend-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--mm-border);
+      background: var(--mm-surface-elevated);
+      color: var(--mm-text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.16s var(--mm-ease), border-color 0.16s var(--mm-ease), transform 0.12s var(--mm-ease);
+    }
+    .legend-pill:hover {
+      border-color: color-mix(in srgb, var(--mm-accent-readable) 45%, var(--mm-border));
+    }
+    .legend-pill.is-hidden {
+      opacity: 0.48;
+      background: var(--mm-bg);
+    }
+    .legend-pill.is-hidden .legend-name {
+      text-decoration: line-through;
+    }
+    .legend-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .legend-pct {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--mm-text-muted);
+      font-variant-numeric: tabular-nums lining-nums;
+    }
+    .legend-eye {
+      font-size: 14px;
+      color: var(--mm-text-muted);
     }
     .breakdown-list {
       display: flex;
@@ -186,9 +296,9 @@ type AnalysisMode = 'expense_overview' | 'income_overview' | 'cash_flow' | 'acco
       font-size: 14px;
     }
     .cat-dot {
-      width: 28px;
-      height: 28px;
-      border-radius: 50%;
+      width: 30px;
+      height: 30px;
+      border-radius: 10px;
       color: #fff;
       display: inline-flex;
       align-items: center;
@@ -234,7 +344,9 @@ type AnalysisMode = 'expense_overview' | 'income_overview' | 'cash_flow' | 'acco
 })
 export class AnalysisPage implements AfterViewInit, OnDestroy {
   readonly store = inject(FinanceStore);
+  private readonly theme = inject(ThemeService);
   readonly mode = signal<AnalysisMode>('expense_overview');
+  readonly hiddenCategoryIds = signal<Set<string>>(new Set());
 
   @ViewChild('chartCanvas') chartCanvas?: ElementRef<HTMLCanvasElement>;
   private chartInstance: Chart | null = null;
@@ -267,6 +379,7 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
       this.store.periodTransactions();
       this.store.accountsWithBalances();
       this.store.settings();
+      this.theme.isDark();
       this.renderChart();
     });
   }
@@ -287,8 +400,42 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
       val === 'cash_flow' ||
       val === 'account_analysis'
     ) {
+      this.hiddenCategoryIds.set(new Set());
       this.mode.set(val);
     }
+  }
+
+  isCategoryHidden(categoryId: string): boolean {
+    return this.hiddenCategoryIds().has(categoryId);
+  }
+
+  toggleCategorySlice(categoryId: string, index: number): void {
+    const next = new Set(this.hiddenCategoryIds());
+    if (next.has(categoryId)) {
+      next.delete(categoryId);
+    } else {
+      next.add(categoryId);
+    }
+    this.hiddenCategoryIds.set(next);
+
+    if (this.chartInstance) {
+      this.chartInstance.toggleDataVisibility(index);
+      this.chartInstance.update();
+    }
+  }
+
+  showAllCategories(): void {
+    const items = this.activeBreakdown();
+    const chart = this.chartInstance;
+    if (chart) {
+      items.forEach((item, idx) => {
+        if (this.hiddenCategoryIds().has(item.category.id) && !chart.getDataVisibility(idx)) {
+          chart.toggleDataVisibility(idx);
+        }
+      });
+      chart.update();
+    }
+    this.hiddenCategoryIds.set(new Set());
   }
 
   private renderChart(): void {
@@ -298,9 +445,17 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
 
     const factor = Math.pow(10, this.store.settings().decimalPlaces);
     const currentMode = this.mode();
+    const isDark = this.theme.isDark();
+    const styles = getComputedStyle(document.documentElement);
+    const textColor = styles.getPropertyValue('--mm-text').trim() || (isDark ? '#f1f5f9' : '#101813');
+    const mutedColor = styles.getPropertyValue('--mm-text-muted').trim() || (isDark ? '#94a3b8' : '#5a665e');
+    const gridColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(17, 29, 22, 0.08)';
+    const incomeColor = styles.getPropertyValue('--mm-income').trim() || '#16804b';
+    const expenseColor = styles.getPropertyValue('--mm-expense').trim() || '#c92a2a';
 
     if (currentMode === 'expense_overview' || currentMode === 'income_overview') {
       const items = this.activeBreakdown();
+      const hidden = untracked(() => this.hiddenCategoryIds());
       this.chartInstance = new Chart(canvas, {
         type: 'doughnut',
         data: {
@@ -308,7 +463,9 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
           datasets: [
             {
               data: items.length ? items.map((i) => i.totalMinor / factor) : [1],
-              backgroundColor: items.length ? items.map((i) => i.category.color) : ['#cfd8dc'],
+              backgroundColor: items.length
+                ? items.map((i) => i.category.color)
+                : [isDark ? '#334155' : '#cfd8dc'],
               borderWidth: 0
             }
           ]
@@ -316,9 +473,21 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          plugins: { legend: { position: 'bottom' } }
+          plugins: {
+            legend: {
+              display: false
+            }
+          }
         }
       });
+      items.forEach((item, idx) => {
+        if (hidden.has(item.category.id)) {
+          this.chartInstance?.toggleDataVisibility(idx);
+        }
+      });
+      if (hidden.size > 0) {
+        this.chartInstance.update('none');
+      }
       return;
     }
 
@@ -340,7 +509,11 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          plugins: { legend: { display: false } }
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { ticks: { color: mutedColor }, grid: { color: 'transparent' } },
+            y: { ticks: { color: mutedColor }, grid: { color: gridColor } }
+          }
         }
       });
       return;
@@ -368,14 +541,23 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
       data: {
         labels,
         datasets: [
-          { label: 'Income', data: values.map((v) => v.income), backgroundColor: '#2e7d32', borderRadius: 6 },
-          { label: 'Expense', data: values.map((v) => v.expense), backgroundColor: '#d32f2f', borderRadius: 6 }
+          { label: 'Income', data: values.map((v) => v.income), backgroundColor: incomeColor, borderRadius: 6 },
+          { label: 'Expense', data: values.map((v) => v.expense), backgroundColor: expenseColor, borderRadius: 6 }
         ]
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        plugins: { legend: { position: 'bottom' } }
+        plugins: {
+          legend: {
+            position: 'bottom',
+            labels: { color: textColor, font: { weight: 600 } }
+          }
+        },
+        scales: {
+          x: { ticks: { color: mutedColor }, grid: { color: 'transparent' } },
+          y: { ticks: { color: mutedColor }, grid: { color: gridColor } }
+        }
       }
     });
   }

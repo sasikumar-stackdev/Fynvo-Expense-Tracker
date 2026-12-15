@@ -8,3 +8,4 @@ export * from './utils/merchant-rules.js';
 export * from './utils/backup-schedule.js';
 export * from './utils/migration.js';
 export * from './utils/goals-safe-spend.js';
+export * from './utils/credit-card.js';

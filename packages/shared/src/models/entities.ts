@@ -1,6 +1,15 @@
 export type TransactionType = 'income' | 'expense' | 'transfer';
 export type CategoryType = 'income' | 'expense';
 export type ThemeMode = 'light' | 'dark' | 'system';
+export type FontPresetId =
+  | 'jakarta'
+  | 'inter'
+  | 'manrope'
+  | 'poppins'
+  | 'dm-sans'
+  | 'space-grotesk'
+  | 'system';
+export type FontScale = 'compact' | 'default' | 'comfortable' | 'large';
 export type CurrencyPosition = 'prefix' | 'suffix';
 export type PeriodGranularity = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom' | 'all';
 export type RecurringFrequency = 'daily' | 'weekly' | 'monthly' | 'yearly';
@@ -14,6 +23,8 @@ export interface SyncableEntity {
   deletedAt: string | null;
 }
 
+export type AccountKind = 'bank' | 'cash' | 'wallet' | 'credit_card';
+
 export interface Account extends SyncableEntity {
   name: string;
   icon: string;
@@ -21,6 +32,10 @@ export interface Account extends SyncableEntity {
   initialBalanceMinor: number;
   includeInTotal: boolean;
   sortOrder: number;
+  accountKind?: AccountKind;
+  creditLimitMinor?: number | null;
+  statementDay?: number | null;
+  dueDay?: number | null;
 }
 
 export interface Category extends SyncableEntity {
@@ -63,6 +78,8 @@ export interface AppSettings {
   decimalPlaces: number;
   themeMode: ThemeMode;
   accentColor: string;
+  fontFamily?: FontPresetId;
+  fontScale?: FontScale;
   firstDayOfMonth: number;
   firstDayOfWeek: number; // 0 = Sunday, 1 = Monday
   passcodeHash: string | null;

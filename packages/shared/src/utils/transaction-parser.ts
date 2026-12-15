@@ -103,11 +103,14 @@ const NOISE_NUMBER_SEGMENT_REGEX =
 
 const CARD_OR_LIMIT_LABEL_REGEX = /\b(?:credit|debit)\s+(?:card|limit|score)\b/gi;
 
+const NOTIFICATION_WRAPPER_NOISE_REGEX =
+  /\b(?:verified\s+(?:business|merchant|caller)|verified\s+by\s+truecaller|spam\s+protection|not\s+you\?\s*call[^.\n]*|sms\s+block\s+upi[^.\n]*|call\s+1800[\d-]+[^.\n]*)\b/gi;
+
 const ACCOUNT_HINT_REGEX =
   /(?:a\/c|acct|account|card|xx)\s*(?:no\.?)?\s*[:#-]?\s*([x*\d]{2,8}|\b(?:hdfc|sbi|icici|axis|rbl|kotak|salary_acc)\b)/i;
 
 const RECEIPT_BANK_OR_NOISE_NAME_REGEX =
-  /^(?:bank|a\/c|acct|x+\d+|xxxx|\*+\d+|your|account|card|upi|verified\s*merchant|completed|successful|transaction\s*successful|payment\s*successful|paid\s*successfully|paid|received|from|to|banking\s*name|hdfc\s*bank|state\s*bank(?:\s+of\s+india)?|sbi|icici\s*bank|axis\s*bank|kotak(?:\s+mahindra)?\s*bank)$/i;
+  /^(?:bank|a\/c|acct|x+\d+|xxxx|\*+\d+|your|account|card|upi|truecaller|messages?|sms\s*organizer|verified\s*(?:business|merchant|caller)|completed|successful|transaction\s*successful|payment\s*successful|paid\s*successfully|paid|received|from|to|banking\s*name|block\s*upi|hdfc\s*bank|state\s*bank(?:\s+of\s+india)?|sbi|icici\s*bank|axis\s*bank|kotak(?:\s+mahindra)?\s*bank)$/i;
 
 export function computeDedupeHash(
   type: TransactionType,
@@ -460,14 +463,24 @@ export function parseTransactionText(
   const type = direction.type;
   const confidence = direction.confidence;
 
-  const cleanedForMerchant = text.replace(/\[HERO_AMOUNT\]\s*[^\s]+/gi, ' ').trim();
+  const cleanedForMerchant = text
+    .replace(/\[HERO_AMOUNT\]\s*[^\s]+/gi, ' ')
+    .replace(NOTIFICATION_WRAPPER_NOISE_REGEX, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   let merchant = isReceiptMode ? extractReceiptMerchant(lines, type) : '';
   if (!merchant) {
     for (const rx of MERCHANT_PATTERNS) {
       const m = cleanedForMerchant.match(rx);
       if (m?.[1]) {
         const cand = m[1].trim();
-        if (!RECEIPT_BANK_OR_NOISE_NAME_REGEX.test(cand)) {
+        if (
+          cand.length >= 2 &&
+          !RECEIPT_BANK_OR_NOISE_NAME_REGEX.test(cand) &&
+          !isReceiptBankAccountLine(cand) &&
+          !/^\d{1,2}:\d{2}(?:\s*(?:am|pm))?$/i.test(cand) &&
+          !/^(?:call\s+)?1?800[\d-]+/i.test(cand)
+        ) {
           merchant = cand;
           break;
         }
