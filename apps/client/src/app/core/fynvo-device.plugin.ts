@@ -33,6 +33,7 @@ export interface FynvoDevicePluginInterface {
     subtitle?: string;
     allowDeviceCredential?: boolean;
   }): Promise<BiometricAuthResult>;
+  setPrivacyScreen(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
   pickBackupFolder(): Promise<PickBackupFolderResult>;
   writeRollingBackup(options: {
     filename: string;
@@ -40,6 +41,14 @@ export interface FynvoDevicePluginInterface {
     folderUri?: string | null;
     maxCopies?: number;
   }): Promise<WriteRollingBackupResult>;
+  addListener(
+    eventName: 'lockRequired',
+    listenerFunc: () => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'appResumed',
+    listenerFunc: (data: { lockRequired?: boolean }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
 }
 
 export const FynvoDeviceNative = registerPlugin<FynvoDevicePluginInterface>('FynvoDevice');

@@ -24,10 +24,17 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(AutoCapturePlugin.class);
         registerPlugin(FynvoDevicePlugin.class);
         super.onCreate(savedInstanceState);
+        FynvoDevicePlugin.applySavedWindowSecurity(this);
 
         if (normalizedTextIntent == null && isAttachmentShareIntent(incoming)) {
             processAttachmentShareIntent(incoming);
         }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        FynvoDevicePlugin.applySavedWindowSecurity(this);
     }
 
     @Override

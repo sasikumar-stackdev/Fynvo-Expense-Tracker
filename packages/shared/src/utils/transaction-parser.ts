@@ -1,11 +1,14 @@
 import {
   Account,
   CaptureConfidence,
+  CapturedDraft,
   Category,
   RecurringFrequency,
+  Transaction,
+  TransactionLineItem,
   TransactionType
 } from '../models/entities.js';
-import { parseMajorToMinor } from './currency.js';
+import { computeLineItemsTotalMinor, parseMajorToMinor } from './currency.js';
 
 export interface ParsedTransactionDraft {
   type: TransactionType;
@@ -15,9 +18,18 @@ export interface ParsedTransactionDraft {
   note: string;
   confidence: CaptureConfidence;
   dedupeHash: string;
+  externalRef?: string | null;
+  captureFingerprint?: string;
+  items?: TransactionLineItem[];
 }
 
-const STRICT_IGNORE_PATTERNS: readonly RegExp[] = [
+export interface DuplicateMatchResult {
+  reason: 'reference' | 'fingerprint' | 'hash';
+  transaction?: Transaction;
+  draft?: CapturedDraft;
+}
+
+const UNIVERSAL_STRICT_IGNORE_PATTERNS: readonly RegExp[] = [
   /(?:^|\s)[A-Z]{2}-[A-Z0-9]{2,12}-P\b/,
   /\botp\b/i,
   /one[\s-]*time[\s-]*password/i,
@@ -31,7 +43,10 @@ const STRICT_IGNORE_PATTERNS: readonly RegExp[] = [
   /\bminimum\s+(?:amount\s+)?due\b/i,
   /\bstatement\s+(?:is\s+)?generated\b/i,
   /\binsufficient\s+bal/i,
-  /\b(?:transaction|payment|txn|transfer)\s+(?:has\s+)?(?:failed|declined|unsuccessful)\b/i,
+  /\b(?:transaction|payment|txn|transfer)\s+(?:has\s+)?(?:failed|declined|unsuccessful)\b/i
+];
+
+const NOTIFICATION_ONLY_IGNORE_PATTERNS: readonly RegExp[] = [
   /\b(?:out\s+for\s+delivery|arriving\s+today|order\s+(?:shipped|dispatched|delivered)|track\s+(?:your\s+)?(?:package|order))\b/i,
   /\b(?:payment\s+reminder|pay\s+before|due\s+(?:on|today|tomorrow)|upcoming\s+(?:emi|bill|autopay)|mandate\s+(?:created|active)|autopay\s+(?:scheduled|paused))\b/i,
   /\b(?:battery\s+(?:charged|low|full)|fully\s+charged|\d+\s*%\s*charged|charging\s+\d+\s*%)\b/i,
@@ -73,26 +88,32 @@ const INCOME_PATTERNS: readonly RegExp[] = [
 const INCOME_PAID_YOU_REGEX = /\b(?:paid|sent|transferred)\s+you\b/i;
 
 const PROMO_CASHBACK_NOISE_REGEX =
-  /\b(?:offer\s*:|get(?:\s+up\s+to)?|earn(?:\s+up\s+to)?|win|won|avail|unlock|scratch(?:\s*(?:&|and)\s*win)?)\b[^.\n]*?\b(?:cashback|reward|voucher|coupon)[^.\n]*/gi;
+  /\b(?:offer\s*:|get(?:\s+up\s+to)?|earn(?:\s+up\s+to)?|win|won|avail|unlock|scratch(?:\s*(?:&|and)\s*win)?|you\s+saved|payments?\s+up\s+to|safer\s+payments\s+up\s+to)\b[^.\n]*?(?:\b(?:cashback|reward|voucher|coupon|saved|fingerprint)\b|(?:₹|rs\.?|inr)\s*[0-9,.]+)[^.\n]*/gi;
 
 const RECEIPT_NOISE_LINE_REGEX =
-  /\b(?:get(?:\s+up\s+to)?|earn(?:\s+up\s+to)?|win|won|avail|unlock|scratch(?:\s*(?:&|and)\s*win)?)\b.*\b(?:cashback|reward|voucher|coupon|offer)\b|\b(?:cashback|reward)\s+(?:up\s+to|worth|pending|eligible)\b|\b(?:have\s+an\s+issue|need\s+help|contact\s+support|powered\s+by|verified\s+merchant|share\s+receipt|download\s+receipt|split\s+(?:expense|bill)|repeat\s+payment|pay\s+again|view\s+(?:history|details)|check\s+balance)\b/i;
+  /\b(?:get(?:\s+up\s+to)?|earn(?:\s+up\s+to)?|win|won|avail|unlock|scratch(?:\s*(?:&|and)\s*win)?)\b.*\b(?:cashback|reward|voucher|coupon|offer)\b|\b(?:cashback|reward)\s+(?:up\s+to|worth|pending|eligible)\b|\byou\s+saved\b|\b(?:pay\s+securely\s+with\s+fingerprint|enjoy\s+seamless\s+and\s+safer\s+payments|activate\s+now|still\s+having\s+trouble|have\s+an\s+issue|having\s+issues\??|need\s+help|get\s+help|contact\s+(?:phonepe\s+)?support|powered\s+by|verified\s+merchant|share\s+receipt|download\s+invoice|download\s+receipt|split\s+(?:expense|bill)|repeat\s+payment|pay\s+again|order\s+again|review\s*&\s*earn|view\s+(?:history|details)|check\s+balance|customer\s+support)\b/i;
 
 const AMOUNT_REGEX =
   /(?:₹|\brs\.?|\binr\.?)\s*([1-9][0-9,]*(?:\.[0-9]{1,2})?|0\.[0-9]{1,2})|([1-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:rs\.?|inr\.?)(?!\w)/i;
 
 const LABELED_RECEIPT_TOTAL_REGEX =
-  /\b(?:grand\s+total|total\s+paid|amount\s+paid|net\s+payable|paid\s+amount|total\s+amount|total)\s*[:\-]?\s*(?:₹|\brs\.?|\binr\.?)?\s*([1-9][0-9,]*(?:\.[0-9]{1,2})?|0\.[0-9]{1,2})/i;
+  /\b(?:grand\s+total|total\s+bill|bill\s+total|total\s+paid|paid\s+amount|amount\s+paid|net\s+payable|payable\s+amount|net\s+total|bill\s+amount|invoice\s+total|total\s+fare|ride\s+total|to\s+pay|total\s+amount|total)\s*[:\-]?\s*(?:[₹?RZTFS§¥*$€£]|\brs\.?|\binr\.?)?\s*([1-9][0-9,]*(?:\.[0-9]{1,2})?|0\.[0-9]{1,2})/i;
+
+const LABELED_RECEIPT_TOTAL_LINE_REGEX =
+  /^(?:grand\s+total|total\s+bill|bill\s+total|total\s+paid|paid\s+amount|amount\s+paid|net\s+payable|payable\s+amount|net\s+total|bill\s+amount|invoice\s+total|total\s+fare|ride\s+total|to\s+pay|total\s+amount|total|paid)\b\s*[:\-]?\s*(?:[₹?RZTFS§¥*$€£]|rs\.?|inr\.?)?\s*[0-9]/i;
+
+const LABELED_RECEIPT_HEADER_ONLY_REGEX =
+  /^(?:grand\s+total|total\s+bill|bill\s+total|total\s+paid|paid\s+amount|amount\s+paid|net\s+payable|payable\s+amount|net\s+total|bill\s+amount|invoice\s+total|total\s+fare|ride\s+total|to\s+pay|total\s+amount|total|paid)\b\s*[:\-]?$/i;
 
 const VERB_AMOUNT_REGEX =
-  /\b(?:debited|credited|paid|spent|withdrawn|deducted|received|sent)\s+(?:by|of|for|amt)?\s*([1-9][0-9,]*(?:\.[0-9]{1,2})?)(?!\s*(?:%|gb|mb|kb|tb|items?|days?|hrs?|min|sec|msgs?|messages?|photos?|files?|km|x|\/|:|am|pm|st|nd|rd|th)\b)\b/i;
+  /\b(?:debited|credited|paid|payment|transfer|spent|withdrawn|deducted|received|sent|bill)\s+(?:by|of|for|amt)?\s*(?:[₹?§¥*]|\brs\.?|\binr\.?)?\s*([1-9][0-9,]*(?:\.[0-9]{1,2})?)(?!\s*(?:%|gb|mb|kb|tb|items?|days?|hrs?|min|mins|sec|msgs?|messages?|photos?|files?|km|x|\/|:|am|pm|st|nd|rd|th)\b)\b/i;
 
 const MERCHANT_PATTERNS: readonly RegExp[] = [
-  /(?:paid\s+to|sent\s+to|trf\s+to|to)\s+([A-Za-z0-9@._&\-\s]{2,40}?)(?=\s+(?:via|using|from|on|for|ref|refno|upi|a\/c|acct|avl|\.)|$)/i,
-  /(?:at|merchant)\s+([A-Za-z0-9@._&\-\s]{2,40}?)(?=\s+(?:via|using|from|on|for|ref|refno|upi|a\/c|acct|avl|\.)|$)/i,
-  /(?:info\s*:?\s*(?:upi|imps|neft)\/(?:[0-9]+\/)?([A-Za-z0-9@._&\-\s]{2,40}?)(?=\/|$))/i,
-  /(?:from)\s+([A-Za-z0-9@._&\-\s]{2,40}?)(?=\s+(?:via|using|into|on|for|ref|refno|upi|a\/c|acct|avl|\.)|$)/i,
-  /vpa\s+([A-Za-z0-9._-]+@[A-Za-z0-9]+)/i
+  /\b(?:paid\s+to|sent\s+to|trf\s+to|to)\s+([A-Za-z0-9@._&\-\s]{2,40}?)(?=\s+(?:via|using|from|on|for|ref|refno|upi|a\/c|acct|avl|\.)|$)/i,
+  /\b(?:at|merchant)\s+([A-Za-z0-9@._&\-\s]{2,40}?)(?=\s+(?:via|using|from|on|for|ref|refno|upi|a\/c|acct|avl|\.)|$)/i,
+  /\b(?:info\s*:?\s*(?:upi|imps|neft)\/(?:[0-9]+\/)?([A-Za-z0-9@._&\-\s]{2,40}?)(?=\/|$))/i,
+  /\b(?:from)\s+([A-Za-z0-9@._&\-\s]{2,40}?)(?=\s+(?:via|using|into|on|for|ref|refno|upi|a\/c|acct|avl|\.)|$)/i,
+  /\bvpa\s+([A-Za-z0-9._-]+@[A-Za-z0-9]+)/i
 ];
 
 const BALANCE_SEGMENT_REGEX =
@@ -107,10 +128,10 @@ const NOTIFICATION_WRAPPER_NOISE_REGEX =
   /\b(?:verified\s+(?:business|merchant|caller)|verified\s+by\s+truecaller|spam\s+protection|not\s+you\?\s*call[^.\n]*|sms\s+block\s+upi[^.\n]*|call\s+1800[\d-]+[^.\n]*)\b/gi;
 
 const ACCOUNT_HINT_REGEX =
-  /(?:a\/c|acct|account|card|xx)\s*(?:no\.?)?\s*[:#-]?\s*([x*\d]{2,8}|\b(?:hdfc|sbi|icici|axis|rbl|kotak|salary_acc)\b)/i;
+  /(?:a\/c|acct|account|card|ending|xx+|\*{2,})\s*(?:no\.?)?\s*[:#\-x*\s(]*(?:\b(?:hdfc|sbi|icici|axis|rbl|kotak|salary_acc)\b|[x*\s]*([0-9]{4})\b|\b(hdfc|sbi|icici|axis|rbl|kotak|salary_acc)\b)/i;
 
 const RECEIPT_BANK_OR_NOISE_NAME_REGEX =
-  /^(?:bank|a\/c|acct|x+\d+|xxxx|\*+\d+|your|account|card|upi|truecaller|messages?|sms\s*organizer|verified\s*(?:business|merchant|caller)|completed|successful|transaction\s*successful|payment\s*successful|paid\s*successfully|paid|received|from|to|banking\s*name|block\s*upi|hdfc\s*bank|state\s*bank(?:\s+of\s+india)?|sbi|icici\s*bank|axis\s*bank|kotak(?:\s+mahindra)?\s*bank)$/i;
+  /^(?:bank|a\/c|acct|x+\d+|xxxx|\*+\d+|your|account|card|upi|upi\s*id|cred|cred\s*transaction\s*id|truecaller|messages?|sms\s*organizer|verified\s*(?:business|merchant|caller)|completed|successful|transaction\s*successful|payment\s*successful|paid\s*successfully|paid|received|from|to|banking\s*name|block\s*upi|bill\s*summary|order\s*details|order\s*was\s*delivered|delivered|hdfc\s*bank|state\s*bank(?:\s+of\s+india)?|sbi|icici\s*bank|axis\s*bank|yes\s*bank|kotak(?:\s+mahindra)?\s*bank|rupay|dreampurse)$/i;
 
 export function computeDedupeHash(
   type: TransactionType,
@@ -133,30 +154,40 @@ export function computeDedupeHash(
 
 const RECEIPT_SUCCESS_PATTERNS: readonly RegExp[] = [
   /\bpaid\s+successfully\b/i,
+  /\bsent\s+successfully\b/i,
   /\bpayment\s+successful\b/i,
+  /\bpayment\s+done\b/i,
   /\btransaction\s+successful\b/i,
   /\btransfer\s+successful\b/i,
   /\brecharge\s+successful\b/i,
-  /\bcompleted\b/i
+  /\bdebited\s+successfully\b/i,
+  /\border\s+(?:placed|confirmed)\b/i,
+  /\bcompleted\b/i,
+  /\bsuccessful\b/i,
+  /\bpaid\s+via\b/i
 ];
 
 const RECEIPT_CONTEXT_CUE_REGEX =
-  /\b(?:upi|utr|rrn|transaction|txn|successful|completed|paid|received|deposited|credited|debited|total|grand\s+total|amount|bill|gst|merchant|banking\s+name|paid\s+to|sent\s+to|received\s+from|gpay|google\s+pay|phonepe|paytm|bhim|cred)\b/i;
+  /\b(?:upi|utr|rrn|transaction|txn|successful|completed|paid|received|deposited|credited|debited|total\s+bill|bill\s+summary|order\s+details|grand\s+total|subtotal|sub\s*total|cgst|sgst|igst|gstin|amount|bill|gst|invoice|merchant|banking\s+name|paid\s+to|paid\s+at|sent\s+to|received\s+from|paid\s+via|total\s+fare|ride\s+total|gpay|google\s+pay|phonepe|paytm|bhim|cred|zomato|zepto|swiggy|blinkit|uber|ola|rapido|amazon|flipkart)\b/i;
 
 function normalizeOcrNumberText(input: string): string {
   return input
     .replace(/(\d)\s*([,.])\s*(\d)/g, '$1$2$3')
-    .replace(/([₹])\s+([0-9])/g, '$1$2');
+    .replace(/([₹])\s+([0-9])/g, '$1$2')
+    .replace(/(^|\s)[?§¥*]\s*([1-9][0-9,]*(?:\.[0-9]{1,2})?)/g, '$1₹$2');
 }
 
 function isReceiptBankAccountLine(line: string): boolean {
-  return /\b(?:bank|a\/c|acct|account|\*{2,}|xx+\d{2,}|ending\s+\d{4})\b/i.test(line);
+  return /\b(?:bank|a\/c|acct|account|hdfc|sbi|icici|axis|kotak|yescred|\*{2,}|xx+\s*\d{2,}|ending\s+\d{4})\b/i.test(line);
 }
 
 function sanitizeReceiptCandidateName(raw: string): string {
   const cleaned = raw
     .replace(/^[:\-\s]+/, '')
-    .replace(/\b(?:verified\s+merchant|banking\s+name|upi\s*id|completed)\b.*$/i, '')
+    .replace(/\s+(?:₹|rs\.?|inr\.?)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?.*$/i, '')
+    .replace(/\s+[RFTZS][0-9][0-9,]*(?:\.[0-9]{1,2})?\s*$/i, '')
+    .replace(/\s+[a-z0-9._-]+@[a-z0-9]+$/i, '')
+    .replace(/\b(?:verified\s+merchant|banking\s+name|upi\s*id|completed|successful|transaction\s+id)\b.*$/i, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (cleaned.length < 2 || cleaned.length > 48) return '';
@@ -166,10 +197,25 @@ function sanitizeReceiptCandidateName(raw: string): string {
   return cleaned;
 }
 
-function extractReceiptMerchant(lines: string[], type: TransactionType): string {
-  const filteredLines = lines.filter(
-    (l) => !/^\[HERO_AMOUNT\]/i.test(l) && !RECEIPT_NOISE_LINE_REGEX.test(l)
+function isCurrencyAmountOnlyLine(line: string): boolean {
+  return /^(?:₹|rs\.?|inr\.?)?\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:\s+(?:successful|completed|paid))?$/i.test(
+    line.trim()
   );
+}
+
+function extractReceiptMerchant(lines: string[], type: TransactionType): string {
+  let heroMerchantHint = '';
+  const filteredLines: string[] = [];
+  for (const l of lines) {
+    const merchantTag = l.match(/^\[HERO_MERCHANT\]\s*(.+)$/i);
+    if (merchantTag?.[1]) {
+      heroMerchantHint = sanitizeReceiptCandidateName(merchantTag[1]);
+      continue;
+    }
+    if (!/^\[HERO_AMOUNT\]/i.test(l) && !RECEIPT_NOISE_LINE_REGEX.test(l)) {
+      filteredLines.push(l);
+    }
+  }
 
   // 1. Banking name label ("Banking name : RAJU TEA" or next line)
   let bankingNameFallback = '';
@@ -188,16 +234,19 @@ function extractReceiptMerchant(lines: string[], type: TransactionType): string 
   // 2. Direction-aware header lines (handles both "Paid to Swiggy" and "Paid to\nSwiggy")
   const primaryLabelRegex =
     type === 'income'
-      ? /^(?:received\s+from|from)\s*[:\-]?\s*(.*)$/i
-      : /^(?:paid\s+to|sent\s+to|paying|transferred\s+to|trf\s+to|to)\s*[:\-]?\s*(.*)$/i;
+      ? /^(?:received\s+from|from)\b\s*[:\-]?\s*(.*)$/i
+      : /^(?:paid\s+to|paid\s+at|spent\s+at|sent\s+to|paying|transferred\s+to|trf\s+to|to)\b\s*[:\-]?\s*(.*)$/i;
   const secondaryLabelRegex =
     type === 'income'
-      ? /^(?:paid\s+by|sent\s+by)\s*[:\-]?\s*(.*)$/i
-      : /^(?:merchant|at)\s*[:\-]?\s*(.*)$/i;
+      ? /^(?:paid\s+by|sent\s+by)\b\s*[:\-]?\s*(.*)$/i
+      : /^(?:merchant|at)\b\s*[:\-]?\s*(.*)$/i;
 
   for (const labelRx of [primaryLabelRegex, secondaryLabelRegex]) {
     for (let i = 0; i < filteredLines.length; i += 1) {
       const line = filteredLines[i]!;
+      if (/\b(?:upi\s*id|transaction\s*id|paid\s+from\s+upi)\b/i.test(line)) {
+        continue;
+      }
       if (type === 'income' && /^from\s*[:\-]/i.test(line) && isReceiptBankAccountLine(line)) {
         continue;
       }
@@ -234,7 +283,72 @@ function extractReceiptMerchant(lines: string[], type: TransactionType): string 
     }
   }
 
-  return bankingNameFallback;
+  // 3. CRED & standalone receipt header: short merchant title immediately above hero "₹272 SUCCESSFUL" row
+  for (let i = 1; i < filteredLines.length; i += 1) {
+    const line = filteredLines[i]!;
+    if (isCurrencyAmountOnlyLine(line) && /\bsuccessful|completed\b/i.test(line)) {
+      const prev = filteredLines[i - 1]!;
+      if (!isReceiptBankAccountLine(prev)) {
+        const cand = sanitizeReceiptCandidateName(prev);
+        if (cand) return cand;
+      }
+    }
+  }
+
+  // 4. Food/grocery Order Details screen ("Order Details" -> "Order was delivered" -> Restaurant/Store Name)
+  for (let i = 0; i < filteredLines.length - 1; i += 1) {
+    if (/\border\s+details\b/i.test(filteredLines[i]!)) {
+      for (let j = i + 1; j < Math.min(filteredLines.length, i + 4); j += 1) {
+        const next = filteredLines[j]!;
+        if (/^(?:order\s+was\s+delivered|delivered|arrived\s+in\b)/i.test(next)) continue;
+        if (/^(?:order\s*#|order\s*id|\d+\s+items?\s+in\s+order|\d+\s*x\s+)/i.test(next)) break;
+        if (!isReceiptBankAccountLine(next) && !isCurrencyAmountOnlyLine(next)) {
+          const cand = sanitizeReceiptCandidateName(next);
+          if (cand) return cand;
+        }
+        break;
+      }
+    }
+  }
+
+  if (heroMerchantHint) return heroMerchantHint;
+  if (bankingNameFallback) return bankingNameFallback;
+
+  // 5. Fallback app/store signature (cropped quick-commerce/ride receipts & printed store/restaurant paper bills)
+  const joined = filteredLines.join(' ');
+  if (/\bhandling\s+fee\b/i.test(joined) && /\bitems?\s+in\s+order\b|\barrived\s+in\b/i.test(joined)) {
+    return 'Zepto';
+  }
+  if (/\bgold\s+subscription\s+fee\b|\brestaurant\s+packaging\s+charges\b/i.test(joined)) {
+    return 'Zomato';
+  }
+  if (/\bswiggy\b|\binstamart\b/i.test(joined)) {
+    return /\binstamart\b/i.test(joined) ? 'Swiggy Instamart' : 'Swiggy';
+  }
+  if (/\bblinkit\b/i.test(joined)) return 'Blinkit';
+  if (/\bthank\s+you\s+for\s+riding\b|\btrip\s+fare\b|\bride\s+total\b/i.test(joined)) {
+    if (/\buber\b/i.test(joined)) return 'Uber';
+    if (/\bola\b/i.test(joined)) return 'Ola';
+    if (/\brapido\b/i.test(joined)) return 'Rapido';
+  }
+
+  // 6. Printed paper/PDF invoice header fallback: clean store name near top of a receipt/invoice
+  if (/\b(?:grand\s+total|subtotal|sub\s*total|cgst|sgst|gstin|invoice|bill\s*(?:no|summary|total)|tax\s+invoice)\b/i.test(joined)) {
+    for (let i = 0; i < Math.min(filteredLines.length, 4); i += 1) {
+      const topLine = filteredLines[i]!;
+      if (
+        /^(?:tax\s+invoice|invoice|bill\s+summary|order\s*#|receipt|cash\s+memo|welcome|gstin\b|phone\b|tel\b|ph\b)/i.test(topLine) ||
+        isReceiptBankAccountLine(topLine) ||
+        isCurrencyAmountOnlyLine(topLine) ||
+        /\b\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}\b/.test(topLine)
+      ) {
+        continue;
+      }
+      const cand = sanitizeReceiptCandidateName(topLine);
+      if (cand) return cand;
+    }
+  }
+  return '';
 }
 
 function resolveReceiptAndAlertType(
@@ -264,13 +378,16 @@ function resolveReceiptAndAlertType(
       (l) => /^(?:paid\s+to|sent\s+to|paying|to\s+[A-Za-z])/i.test(l) && !isReceiptBankAccountLine(l)
     );
     const hasFromSelfBank = receiptLines.some(
-      (l) => /^(?:from|debited\s+from)\s*[:\-]?/i.test(l) && isReceiptBankAccountLine(l)
+      (l) => /^(?:from|debited\s+from|paid\s+from|paid\s+via)\s*[:\-]?/i.test(l) && isReceiptBankAccountLine(l)
+    );
+    const hasOrderBillExpense = receiptLines.some((l) =>
+      /\b(?:total\s+bill|bill\s+summary|handling\s+fee|paid\s+via)\b/i.test(l)
     );
 
-    if ((hasFromPerson && hasToSelfBank) || (hasToSelfBank && !hasToRecipient)) {
+    if ((hasFromPerson && hasToSelfBank) || (hasToSelfBank && !hasToRecipient && !hasOrderBillExpense)) {
       receiptLayoutIncome = true;
     }
-    if ((hasToRecipient && hasFromSelfBank) || (hasFromSelfBank && !hasFromPerson)) {
+    if ((hasToRecipient && hasFromSelfBank) || (hasFromSelfBank && !hasFromPerson) || hasOrderBillExpense) {
       receiptLayoutExpense = true;
     }
   }
@@ -330,24 +447,40 @@ export function extractReceiptTimestampIso(rawText: string, now = new Date()): s
   let year: number | null = null;
   let monthIndex: number | null = null;
   let day: number | null = null;
+  let matchStart = 0;
+  let matchEnd = clean.length;
 
-  const dmyNamed = clean.match(/\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s*,?\s*(20[2-3]\d)\b/i);
-  const mdyNamed = clean.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})\s*,?\s*(20[2-3]\d)\b/i);
+  const dmyNamed = clean.match(
+    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s*,?\s*['’]?(20[2-3]\d|[2-3]\d)\b/i
+  );
+  const mdyNamed = clean.match(
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?\s*,?\s*['’]?(20[2-3]\d|[2-3]\d)\b/i
+  );
   const numericDmy = clean.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](20[2-3]\d|\d{2})\b/);
+
+  const normalizeShortYear = (raw: string): number => {
+    const val = Number(raw);
+    return val < 100 ? 2000 + val : val;
+  };
 
   if (dmyNamed) {
     day = Number(dmyNamed[1]);
     monthIndex = months[dmyNamed[2]!.toLowerCase()] ?? null;
-    year = Number(dmyNamed[3]);
+    year = normalizeShortYear(dmyNamed[3]!);
+    matchStart = dmyNamed.index ?? 0;
+    matchEnd = matchStart + dmyNamed[0].length;
   } else if (mdyNamed) {
     monthIndex = months[mdyNamed[1]!.toLowerCase()] ?? null;
     day = Number(mdyNamed[2]);
-    year = Number(mdyNamed[3]);
+    year = normalizeShortYear(mdyNamed[3]!);
+    matchStart = mdyNamed.index ?? 0;
+    matchEnd = matchStart + mdyNamed[0].length;
   } else if (numericDmy) {
     day = Number(numericDmy[1]);
     monthIndex = Number(numericDmy[2]) - 1;
-    const rawYear = Number(numericDmy[3]);
-    year = rawYear < 100 ? 2000 + rawYear : rawYear;
+    year = normalizeShortYear(numericDmy[3]!);
+    matchStart = numericDmy.index ?? 0;
+    matchEnd = matchStart + numericDmy[0].length;
   }
 
   if (year === null || monthIndex === null || day === null) return null;
@@ -355,7 +488,11 @@ export function extractReceiptTimestampIso(rawText: string, now = new Date()): s
 
   let hour = now.getHours();
   let minute = now.getMinutes();
-  const timeMatch = clean.match(/\b(\d{1,2}):(\d{2})(?:\s*(am|pm))?\b/i);
+  const nearDateWindow = clean.slice(Math.max(0, matchStart - 24), Math.min(clean.length, matchEnd + 24));
+  const timeMatch =
+    nearDateWindow.match(/\b(\d{1,2}):(\d{2})(?:\s*(am|pm))?\b/i) ??
+    clean.match(/\b(\d{1,2}):(\d{2})\s*(am|pm)\b/i) ??
+    clean.match(/\b(\d{1,2}):(\d{2})(?:\s*(am|pm))?\b/i);
   if (timeMatch) {
     const rawH = Number(timeMatch[1]);
     const rawM = Number(timeMatch[2]);
@@ -375,6 +512,103 @@ export function extractReceiptTimestampIso(rawText: string, now = new Date()): s
   return parsed.toISOString();
 }
 
+function pickLastCurrencyFromLine(line: string): string | undefined {
+  const currencyRx = /(?:₹|\brs\.?|\binr\.?|\$|€|£)\s*([1-9][0-9,]*(?:\.[0-9]{1,2})?|0\.[0-9]{1,2})/gi;
+  let last: string | undefined;
+  let m: RegExpExecArray | null;
+  while ((m = currencyRx.exec(line)) !== null) {
+    last = m[1];
+  }
+  if (last) return last;
+
+  // Printed paper/PDF bills often omit currency symbols on the Total line (e.g. "Total  315.00")
+  const numRx = /\b([1-9][0-9,]*(?:\.[0-9]{1,2})?|0\.[0-9]{1,2})\b/g;
+  while ((m = numRx.exec(line)) !== null) {
+    last = m[1];
+  }
+  return last;
+}
+
+const SUMMARY_OR_SUBTOTAL_LINE_REGEX =
+  /^(?:item\s+total|sub\s*total|subtotal|total\s+(?:bill|paid|amount|fare|savings|discount|tax|mrp|items?|qty)|bill\s+total|grand\s+total|paid\s+amount|amount\s+paid|net\s+(?:payable|total)|payable\s+amount|bill\s+amount|invoice\s+total|ride\s+total|to\s+pay|total|paid|delivery(?:\s+partner)?\s+fee.*\bfree\b)\b/i;
+
+function extractReceiptLineItems(
+  lines: string[],
+  expectedTotalMinor: number,
+  decimalPlaces: number
+): TransactionLineItem[] | undefined {
+  const joined = lines.join(' ');
+  const looksLikeBillSummary =
+    /\b(?:bill\s+summary|item\s+total|sub\s*total|subtotal|total\s+bill|grand\s+total|items?\s+in\s+order|order\s+details|cgst|sgst|gst\b|handling\s+fee|platform\s+fee|packaging\s+charges|tax\s+invoice)\b/i.test(
+      joined
+    );
+  if (!looksLikeBillSummary) return undefined;
+
+  const items: TransactionLineItem[] = [];
+  for (const rawLine of lines) {
+    if (/^\[HERO_/i.test(rawLine)) continue;
+    const cleanLine = rawLine.replace(/\s+/g, ' ').trim();
+    if (!cleanLine || SUMMARY_OR_SUBTOTAL_LINE_REGEX.test(cleanLine)) continue;
+    if (/\bfree\b$/i.test(cleanLine)) continue;
+    if (PROMO_CASHBACK_NOISE_REGEX.test(cleanLine) || RECEIPT_NOISE_LINE_REGEX.test(cleanLine)) {
+      PROMO_CASHBACK_NOISE_REGEX.lastIndex = 0;
+      continue;
+    }
+
+    const currencyPriceMatch = cleanLine.match(
+      /^(.*?)\s+(?:(-\s*)?(?:₹|\brs\.?|\binr\.?|\$|€|£)|(?:₹|\brs\.?|\binr\.?|\$|€|£)\s*(-))\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*$/i
+    );
+    // Support printed bills where line prices are explicit decimals without currency symbol (e.g. "2 x Masala Dosa 240.00")
+    const decimalPriceMatch = currencyPriceMatch
+      ? null
+      : cleanLine.match(/^(.*?)\s+(-)?([1-9][0-9,]*\.[0-9]{2}|0\.[0-9]{2})\s*$/);
+
+    const rawTitle = (currencyPriceMatch?.[1] ?? decimalPriceMatch?.[1] ?? '').trim();
+    const rawNum = currencyPriceMatch?.[4] ?? decimalPriceMatch?.[3];
+    if (!rawTitle || !rawNum || rawTitle.length < 2) continue;
+
+    let title = rawTitle;
+
+    let quantity = 1;
+    const qtyMatch = title.match(/^(\d+)\s*[x×]\s+(.+)$/i);
+    if (qtyMatch?.[1] && qtyMatch?.[2]) {
+      quantity = Math.max(1, Number.parseInt(qtyMatch[1], 10));
+      title = qtyMatch[2].trim();
+    }
+
+    if (
+      /^(?:item\s+total|sub\s*total|subtotal|total\s+bill|bill\s+total|grand\s+total|total|paid|you\s+saved|balance|change|tendered)\b/i.test(
+        title
+      ) ||
+      /^\d+(?:\.\d+)?\s*(?:g|kg|ml|l|pcs|units?|pack)\b/i.test(title) ||
+      /•\s*\d+\s*units?\b/i.test(title)
+    ) {
+      continue;
+    }
+
+    const rawMinor = parseMajorToMinor(rawNum, decimalPlaces);
+    if (rawMinor <= 0) continue;
+    const isNegative =
+      Boolean(currencyPriceMatch?.[2] || currencyPriceMatch?.[3] || decimalPriceMatch?.[2]) ||
+      /\b(?:discount|coupon|promo)\b/i.test(title);
+    const amountMinor = isNegative ? -rawMinor : rawMinor;
+
+    items.push({
+      id: `ocr-item-${items.length + 1}`,
+      title: title.slice(0, 80),
+      amountMinor,
+      quantity
+    });
+  }
+
+  if (items.length < 2) return undefined;
+  const itemsSum = computeLineItemsTotalMinor(items);
+  if (Math.abs(itemsSum - expectedTotalMinor) > 100) {
+    return undefined;
+  }
+  return items;
+}
+
 export function parseTransactionText(
   rawText: string,
   options: { decimalPlaces?: number; occurredAtIso?: string; allowBareReceiptAmount?: boolean } = {}
@@ -384,16 +618,42 @@ export function parseTransactionText(
     .split(/\r?\n/)
     .map((l) => normalizeOcrNumberText(l.trim()))
     .filter(Boolean);
-  const lines = isReceiptMode
-    ? rawLines.filter((l) => /^\[HERO_AMOUNT\]/i.test(l) || !RECEIPT_NOISE_LINE_REGEX.test(l))
-    : rawLines;
+
+  const lines: string[] = [];
+  if (isReceiptMode) {
+    for (let i = 0; i < rawLines.length; i += 1) {
+      const l = rawLines[i]!;
+      const prev = i > 0 ? rawLines[i - 1]! : '';
+      if (!/^\[HERO_/i.test(l) && RECEIPT_NOISE_LINE_REGEX.test(l)) {
+        continue;
+      }
+      // Drop standalone amount lines directly under "... up to" promo banners (e.g. PhonePe ₹10,000)
+      if (/\bup\s+to\s*$/i.test(prev) && /^(?:₹|rs\.?|inr\.?)?\s*[0-9,.]+\.?$/i.test(l)) {
+        continue;
+      }
+      lines.push(l);
+    }
+  } else {
+    lines.push(...rawLines);
+  }
+
   const effectiveRawText = isReceiptMode ? lines.join('\n') : normalizeOcrNumberText(rawText);
   const text = effectiveRawText.replace(/\s+/g, ' ').trim();
   if (!text) return null;
 
-  for (const ignore of STRICT_IGNORE_PATTERNS) {
+  for (const ignore of UNIVERSAL_STRICT_IGNORE_PATTERNS) {
     if (ignore.test(text)) {
       return null;
+    }
+  }
+
+  const hasHeroAmountTag = isReceiptMode && /\[HERO_AMOUNT\]/i.test(effectiveRawText);
+  const hasReceiptContextCue = isReceiptMode && (RECEIPT_CONTEXT_CUE_REGEX.test(text) || hasHeroAmountTag);
+  if (!isReceiptMode || !hasReceiptContextCue) {
+    for (const ignore of NOTIFICATION_ONLY_IGNORE_PATTERNS) {
+      if (ignore.test(text)) {
+        return null;
+      }
     }
   }
 
@@ -403,49 +663,97 @@ export function parseTransactionText(
     .replace(PROMO_CASHBACK_NOISE_REGEX, ' ');
 
   const direction = resolveReceiptAndAlertType(textForVerbs, lines, isReceiptMode);
-  const hasReceiptContextCue = isReceiptMode && RECEIPT_CONTEXT_CUE_REGEX.test(text);
 
   if (!direction.matchedSignal && !hasReceiptContextCue) {
     return null;
   }
 
   const heroMatch = effectiveRawText.match(/\[HERO_AMOUNT\]\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i);
-  const textWithoutHeroTag = text.replace(/\[HERO_AMOUNT\]\s*[^\s]+/gi, ' ').trim();
-  const textForAmount = textWithoutHeroTag
+  const textWithoutHeroTags = text
+    .replace(/\[HERO_AMOUNT\]\s*[^\s]+/gi, ' ')
+    .replace(/\[HERO_MERCHANT\]\s*[^\n]+/gi, ' ')
+    .trim();
+  const cleanBodyText = lines
+    .filter((l) => !/^\[HERO_/i.test(l))
+    .join(' ')
+    .trim();
+  const textForAmount = cleanBodyText
     .replace(PROMO_CASHBACK_NOISE_REGEX, ' ')
     .replace(BALANCE_SEGMENT_REGEX, ' ')
     .replace(NOISE_NUMBER_SEGMENT_REGEX, ' ')
     .trim();
 
-  const labeledReceiptMatch = isReceiptMode ? textForAmount.match(LABELED_RECEIPT_TOTAL_REGEX) : null;
+  let labeledLineAmount: string | undefined;
+  if (isReceiptMode) {
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!;
+      if (/^\[HERO_/i.test(line)) continue;
+      if (LABELED_RECEIPT_TOTAL_LINE_REGEX.test(line)) {
+        labeledLineAmount = pickLastCurrencyFromLine(line);
+        if (labeledLineAmount) break;
+      }
+      if (LABELED_RECEIPT_HEADER_ONLY_REGEX.test(line) && lines[i + 1]) {
+        const nextLine = lines[i + 1]!;
+        if (/^(?:[₹?RZTFS§¥*$€£]|rs\.?|inr\.?)?\s*[1-9][0-9,]*(?:\.[0-9]{1,2})?$/i.test(nextLine)) {
+          labeledLineAmount = pickLastCurrencyFromLine(nextLine);
+          if (labeledLineAmount) break;
+        }
+      }
+    }
+  }
+  const labeledReceiptMatch = isReceiptMode && !labeledLineAmount
+    ? textForAmount.match(LABELED_RECEIPT_TOTAL_REGEX)
+    : null;
   const currencyMatch =
     textForAmount.match(AMOUNT_REGEX) ??
-    textWithoutHeroTag
+    textWithoutHeroTags
       .replace(PROMO_CASHBACK_NOISE_REGEX, ' ')
       .replace(BALANCE_SEGMENT_REGEX, ' ')
       .match(AMOUNT_REGEX);
-  const verbMatch = currencyMatch || labeledReceiptMatch ? null : textForAmount.match(VERB_AMOUNT_REGEX);
+  const verbMatch = currencyMatch || labeledLineAmount || labeledReceiptMatch ? null : textForAmount.match(VERB_AMOUNT_REGEX);
   let verbAmount = verbMatch?.[1];
   if (verbAmount && !verbAmount.includes('.') && !verbAmount.includes(',') && verbAmount.length >= 6) {
     verbAmount = undefined;
   }
   let rawAmount =
     heroMatch?.[1] ??
-    (isReceiptMode ? labeledReceiptMatch?.[1] : undefined) ??
+    (isReceiptMode ? labeledLineAmount ?? labeledReceiptMatch?.[1] : undefined) ??
     currencyMatch?.[1] ??
     currencyMatch?.[2] ??
     verbAmount;
 
   if (!rawAmount && isReceiptMode) {
     for (const line of lines) {
-      if (/^\[HERO_AMOUNT\]/i.test(line)) continue;
-      // Match standalone receipt amount lines (allowing OCR symbols like ?/R/F/T/Z misread for ₹)
-      const m = line.match(/^(?:[₹?RFTZ§]\s*)?([1-9][0-9,]{0,6}(?:\.[0-9]{1,2})?)$/i);
-      if (!m?.[1]) continue;
-      const numeric = Number.parseFloat(m[1].replace(/,/g, ''));
-      if (!Number.isFinite(numeric) || numeric <= 0) continue;
+      if (/^\[HERO_/i.test(line)) continue;
+      // Match standalone receipt amount lines (allowing OCR symbols like ?/R/F/T/Z/¥/* misread for ₹)
+      const standalone = line.match(/^(?:[₹?RFTZS§¥*$€£]\s*)?([1-9][0-9,]{0,6}(?:\.[0-9]{1,2})?)$/i);
+      const statusAmount = standalone
+        ? null
+        : line.match(/^(?:[₹?RFTZS§¥*$€£]\s*)?([1-9][0-9,]{0,6}(?:\.[0-9]{1,2})?)\s+(?:successful|completed|paid)\b/i);
+      const m = standalone ?? statusAmount;
+      if (m?.[1]) {
+        const numeric = Number.parseFloat(m[1].replace(/,/g, ''));
+        if (Number.isFinite(numeric) && numeric > 0 && !(Number.isInteger(numeric) && numeric >= 2020 && numeric <= 2035)) {
+          rawAmount = m[1];
+          break;
+        }
+      }
+    }
+  }
+
+  if (!rawAmount && isReceiptMode) {
+    for (const line of lines) {
+      if (/^\[HERO_/i.test(line) || isReceiptBankAccountLine(line)) continue;
+      if (PROMO_CASHBACK_NOISE_REGEX.test(line) || /\b(?:order|utr|rrn|txn|ref|id|mins?|items?)\b|[:\/%]/i.test(line)) {
+        PROMO_CASHBACK_NOISE_REGEX.lastIndex = 0;
+        continue;
+      }
+      const trailing = line.match(/^.+\s+(?:[₹?RFTZS§¥*$€£]\s*)?([1-9][0-9,]{0,5}(?:\.[0-9]{1,2})?)$/);
+      if (!trailing?.[1]) continue;
+      const numeric = Number.parseFloat(trailing[1].replace(/,/g, ''));
+      if (!Number.isFinite(numeric) || numeric <= 0 || numeric > 500000) continue;
       if (Number.isInteger(numeric) && numeric >= 2020 && numeric <= 2035) continue;
-      rawAmount = m[1];
+      rawAmount = trailing[1];
       break;
     }
   }
@@ -456,15 +764,17 @@ export function parseTransactionText(
   if (amountMinor <= 0 || amountMinor >= 10_000_000 * Math.pow(10, decimalPlaces)) return null;
 
   // Require an explicit debit/credit/receipt signal so promotional alerts never false-capture
-  if (!direction.matchedSignal && !(isReceiptMode && (heroMatch?.[1] || currencyMatch || labeledReceiptMatch))) {
+  if (
+    !direction.matchedSignal &&
+    !(isReceiptMode && (heroMatch?.[1] || currencyMatch || labeledLineAmount || labeledReceiptMatch))
+  ) {
     return null;
   }
 
   const type = direction.type;
   const confidence = direction.confidence;
 
-  const cleanedForMerchant = text
-    .replace(/\[HERO_AMOUNT\]\s*[^\s]+/gi, ' ')
+  const cleanedForMerchant = cleanBodyText
     .replace(NOTIFICATION_WRAPPER_NOISE_REGEX, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -489,9 +799,15 @@ export function parseTransactionText(
   }
 
   const accountMatch = cleanedForMerchant.match(ACCOUNT_HINT_REGEX);
-  const accountHint = accountMatch?.[1]?.trim() ?? null;
+  const accountHint = (accountMatch?.[1] ?? accountMatch?.[2])?.trim() ?? null;
   const occurredAtIso = options.occurredAtIso ?? new Date().toISOString();
   const note = merchant ? `${merchant} (Auto-captured)` : cleanedForMerchant.slice(0, 80);
+  const items = isReceiptMode ? extractReceiptLineItems(lines, amountMinor, decimalPlaces) : undefined;
+  const externalRef = extractTransactionReference(lines, cleanBodyText);
+  const dedupeHash = computeDedupeHash(type, amountMinor, merchant || cleanBodyText || text, occurredAtIso);
+  const captureFingerprint = externalRef
+    ? computeDedupeHash(type, amountMinor, `ref:${externalRef}`, '1970-01-01T00:00:00.000Z')
+    : dedupeHash;
 
   return {
     type,
@@ -500,8 +816,141 @@ export function parseTransactionText(
     accountHint,
     note,
     confidence,
-    dedupeHash: computeDedupeHash(type, amountMinor, merchant || text, occurredAtIso)
+    dedupeHash,
+    externalRef,
+    captureFingerprint,
+    ...(items && items.length > 0 ? { items } : {})
   };
+}
+
+const REFERENCE_LABEL_HEADER_REGEX =
+  /^(?:utr|rrn|upi\s+transaction\s+id|upi\s*ref\.?(?:\s*no)?|phonepe\s+transaction\s+id|google\s+transaction\s+id|cred\s+transaction\s+id|transaction\s+id|txn\s*(?:id|no)|ref\.?\s*(?:no|id|#)?|order\s*(?:id|no)|invoice\s*(?:no|id)?)\s*[:#\-]?$/i;
+
+const REFERENCE_INLINE_REGEXES: readonly RegExp[] = [
+  /\b(?:utr|upi\s+transaction\s+id|upi\s*ref\.?(?:\s*no)?|rrn|phonepe\s+transaction\s+id|google\s+transaction\s+id|cred\s+transaction\s+id|transaction\s+id|txn\s*(?:id|no)|ref\.?\s*(?:no|id|#)?)\s*[:#\-\s]+\s*([A-Za-z0-9][A-Za-z0-9-]{5,44})\b/i,
+  /\border\s*(?:id|no|#)?\s*[:#\-\s]+\s*#?([A-Za-z0-9][A-Za-z0-9-]{4,32})\b/i,
+  /\binvoice\s*(?:no|id|#)\s*[:#\-\s]+\s*#?([A-Za-z0-9][A-Za-z0-9-]{4,32})\b/i
+];
+
+function sanitizeReferenceToken(raw: string): string | null {
+  const clean = raw.trim().replace(/^#+/, '').replace(/[^A-Za-z0-9-]/g, '').toUpperCase();
+  if (clean.length < 5 || clean.length > 44) return null;
+  if (!/\d/.test(clean)) return null;
+  if (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(raw.trim())) return null;
+  return clean;
+}
+
+export function extractTransactionReference(lines: readonly string[], flatText = ''): string | null {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!.trim();
+    if (!line || /^\[HERO_/i.test(line)) continue;
+
+    for (const rx of REFERENCE_INLINE_REGEXES) {
+      const m = line.match(rx);
+      if (m?.[1]) {
+        const ref = sanitizeReferenceToken(m[1]);
+        if (ref) return ref;
+      }
+    }
+
+    if (REFERENCE_LABEL_HEADER_REGEX.test(line) && lines[i + 1]) {
+      const nextToken = lines[i + 1]!.trim().split(/\s+/)[0] ?? '';
+      const ref = sanitizeReferenceToken(nextToken);
+      if (ref) return ref;
+    }
+  }
+
+  if (flatText) {
+    for (const rx of REFERENCE_INLINE_REGEXES) {
+      const m = flatText.match(rx);
+      if (m?.[1]) {
+        const ref = sanitizeReferenceToken(m[1]);
+        if (ref) return ref;
+      }
+    }
+  }
+  return null;
+}
+
+export function findExactDuplicateMatch(
+  candidate: {
+    type: TransactionType;
+    amountMinor: number;
+    dedupeHash: string;
+    externalRef?: string | null;
+    captureFingerprint?: string | null;
+  },
+  transactions: readonly Transaction[],
+  drafts: readonly CapturedDraft[],
+  options?: { excludeDraftId?: string; skipLegacyHash?: boolean }
+): DuplicateMatchResult | null {
+  const activeTxs = transactions.filter((t) => !t.deletedAt);
+  const candRef = candidate.externalRef?.trim().toUpperCase() || null;
+
+  // 1. Exact transaction / order reference match (survives edited notes; cleared immediately if deleted)
+  if (candRef) {
+    const refDraft = drafts.find(
+      (d) =>
+        d.id !== options?.excludeDraftId &&
+        d.type === candidate.type &&
+        d.amountMinor === candidate.amountMinor &&
+        d.externalRef?.trim().toUpperCase() === candRef
+    );
+    if (refDraft) {
+      return { reason: 'reference', draft: refDraft };
+    }
+
+    const refTx = activeTxs.find(
+      (t) =>
+        t.type === candidate.type &&
+        t.amountMinor === candidate.amountMinor &&
+        t.externalRef?.trim().toUpperCase() === candRef
+    );
+    if (refTx) {
+      return { reason: 'reference', transaction: refTx };
+    }
+  }
+
+  // 2. Stored capture fingerprint match (survives renamed note on Transactions; cleared immediately if deleted)
+  const candFp = candidate.captureFingerprint || candidate.dedupeHash;
+  if (candFp) {
+    const fpDraft = drafts.find(
+      (d) =>
+        d.id !== options?.excludeDraftId &&
+        (d.captureFingerprint === candFp || d.dedupeHash === candidate.dedupeHash)
+    );
+    if (fpDraft) {
+      return { reason: 'fingerprint', draft: fpDraft };
+    }
+
+    const fpTx = activeTxs.find(
+      (t) => t.captureFingerprint === candFp || (candidate.dedupeHash && t.captureFingerprint === candidate.dedupeHash)
+    );
+    if (fpTx) {
+      return { reason: 'fingerprint', transaction: fpTx };
+    }
+  }
+
+  // 3. Fallback legacy note+time hash for pre-existing records saved without captureFingerprint
+  if (!options?.skipLegacyHash && candidate.dedupeHash) {
+    const hashTx = activeTxs.find(
+      (t) =>
+        t.type === candidate.type &&
+        t.amountMinor === candidate.amountMinor &&
+        (computeDedupeHash(
+          t.type,
+          t.amountMinor,
+          t.note.replace(/\s*\(Auto-captured\)\s*/gi, '').trim(),
+          t.occurredAt
+        ) === candidate.dedupeHash ||
+          computeDedupeHash(t.type, t.amountMinor, t.note, t.occurredAt) === candidate.dedupeHash)
+    );
+    if (hashTx) {
+      return { reason: 'hash', transaction: hashTx };
+    }
+  }
+
+  return null;
 }
 
 const DEFAULT_KEYWORD_RULES: ReadonlyArray<{ keywords: string[]; categoryNames: string[]; type: 'expense' | 'income' }> = [
@@ -577,11 +1026,60 @@ export function matchAccountForText(
   if (active.length === 0) return null;
 
   const lower = text.toLowerCase();
+
+  // Extract masked/prefixed 4-digit account & card suffixes (e.g. "XXXXXX6026", "HDFC Bank 6026", "Card (XXXX XXXX 7716)")
+  const tails = new Set<string>();
+  const tailRegex =
+    /(?:([x*]{2,})|(?:\b(?:bank|a\/c|acct|account|card|ending|via|debited\s+from)\b[^0-9\n]{0,18}))[\s(x*#\-]*([0-9]{4})\b/gi;
+  let tm: RegExpExecArray | null;
+  while ((tm = tailRegex.exec(text)) !== null) {
+    const digits = tm[2]!;
+    const hasMaskPrefix = Boolean(tm[1]);
+    const yearNum = Number(digits);
+    if (!hasMaskPrefix && yearNum >= 2018 && yearNum <= 2035) continue;
+    tails.add(digits);
+  }
+
+  const mentionsCard = /\b(?:paid\s+via\s*:?\s*card|card\s*\([x*\s]*\d{4}\)|credit\s*card)\b/i.test(text);
+  const bankKeywords = ['hdfc', 'icici', 'sbi', 'axis', 'kotak', 'yes', 'idfc', 'rbl', 'indusind', 'federal', 'cred'];
+
+  let bestAccount: Account | null = null;
+  let bestScore = 0;
+
   for (const acc of active) {
-    const clean = acc.name.toLowerCase().replace(/[_-]+/g, ' ').trim();
-    if (lower.includes(acc.name.toLowerCase()) || (clean.length >= 3 && lower.includes(clean))) {
-      return acc;
+    let score = 0;
+    const accLower = acc.name.toLowerCase();
+    const clean = accLower.replace(/[_-]+/g, ' ').trim();
+
+    if (lower.includes(accLower) || (clean.length >= 3 && lower.includes(clean))) {
+      score += 100;
     }
+
+    const accTails = accLower.match(/\b\d{4}\b/g) ?? [];
+    for (const tail of accTails) {
+      if (tails.has(tail)) {
+        score += 80;
+      }
+    }
+
+    for (const bk of bankKeywords) {
+      if (accLower.includes(bk) && new RegExp(`\\b${bk}\\b`, 'i').test(text)) {
+        score += 25;
+      }
+    }
+
+    if (mentionsCard && acc.accountKind === 'credit_card') {
+      score += score > 0 ? 20 : 12;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestAccount = acc;
+    }
+  }
+
+  if (bestAccount && bestScore > 0) {
+    return bestAccount;
   }
 
   if (fallbackAccountId) {

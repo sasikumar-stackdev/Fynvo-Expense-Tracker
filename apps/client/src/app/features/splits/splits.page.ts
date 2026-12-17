@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
+  ActionSheetController,
   AlertController,
   IonButton,
   IonButtons,
@@ -72,6 +73,9 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
           }
         </ion-title>
         <ion-buttons slot="end">
+          <ion-button (click)="openManageSplitsMenu()" aria-label="Manage Splitwise options" title="Manage Splitwise">
+            <ion-icon slot="icon-only" name="ellipsis-vertical"></ion-icon>
+          </ion-button>
           <ion-button (click)="openAddSplitExpense()" [strong]="true">
             <ion-icon slot="start" name="add"></ion-icon>
             Split
@@ -167,10 +171,17 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
           <div class="mm-card section-card">
             <div class="section-head-row">
               <strong>Expenses ({{ selectedGroupExpenses().length }})</strong>
-              <ion-button size="small" fill="clear" (click)="shareGroupSummary(grp)">
-                <ion-icon slot="start" name="share-social-outline"></ion-icon>
-                Share Summary
-              </ion-button>
+              <div class="head-mini-actions">
+                @if (selectedGroupExpenses().length > 0) {
+                  <ion-button size="small" fill="clear" color="danger" (click)="confirmClearGroupExpenses(grp)">
+                    Clear Bills
+                  </ion-button>
+                }
+                <ion-button size="small" fill="clear" (click)="shareGroupSummary(grp)">
+                  <ion-icon slot="start" name="share-social-outline"></ion-icon>
+                  Share
+                </ion-button>
+              </div>
             </div>
             @if (selectedGroupExpenses().length === 0) {
               <div class="empty-inline mm-muted">No expenses yet. Tap Add Expense to split a bill.</div>
@@ -182,7 +193,12 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
                       <ion-icon [name]="exp.isSettlement ? 'checkmark-circle-outline' : 'receipt-outline'"></ion-icon>
                     </div>
                     <div class="exp-main">
-                      <div class="exp-title">{{ exp.title }}</div>
+                      <div class="exp-title">
+                        {{ exp.title }}
+                        @if (hasLinkedTx(exp)) {
+                          <span class="in-records-pill">In Records</span>
+                        }
+                      </div>
                       <div class="mm-muted small-text">
                         {{ payerSummary(exp) }} • {{ exp.occurredAt | date:'mediumDate' }}
                         @if (!exp.isSettlement) {
@@ -265,6 +281,11 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
             <div class="mm-card section-card">
               <div class="section-head-row">
                 <strong>Shared History ({{ selectedFriendExpenses().length }})</strong>
+                @if (selectedFriendExpenses().length > 0) {
+                  <ion-button size="small" fill="clear" color="danger" (click)="confirmClearFriendExpenses(friend)">
+                    Clear History
+                  </ion-button>
+                }
               </div>
               @if (selectedFriendExpenses().length === 0) {
                 <div class="empty-inline mm-muted">No shared expenses with {{ friend.name }} yet.</div>
@@ -276,7 +297,12 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
                         <ion-icon [name]="exp.isSettlement ? 'checkmark-circle-outline' : 'receipt-outline'"></ion-icon>
                       </div>
                       <div class="exp-main">
-                        <div class="exp-title">{{ exp.title }}</div>
+                        <div class="exp-title">
+                          {{ exp.title }}
+                          @if (hasLinkedTx(exp)) {
+                            <span class="in-records-pill">In Records</span>
+                          }
+                        </div>
                         <div class="mm-muted small-text">
                           {{ payerSummary(exp) }} • {{ exp.occurredAt | date:'mediumDate' }}
                         </div>
@@ -452,6 +478,16 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
                   <ion-button (click)="openAddSplitExpense()">Split First Bill</ion-button>
                 </div>
               } @else {
+                <div class="tab-toolbar">
+                  <ion-button size="small" fill="outline" (click)="confirmClearSettled()">
+                    <ion-icon slot="start" name="checkmark-done-outline"></ion-icon>
+                    Clear Settled
+                  </ion-button>
+                  <ion-button size="small" fill="outline" color="danger" (click)="confirmClearAllActivity()">
+                    <ion-icon slot="start" name="trash-outline"></ion-icon>
+                    Clear All
+                  </ion-button>
+                </div>
                 <div class="mm-card section-card">
                   <div class="expense-list">
                     @for (exp of store.activeSplitExpenses(); track exp.id) {
@@ -460,7 +496,12 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
                           <ion-icon [name]="exp.isSettlement ? 'checkmark-circle-outline' : 'receipt-outline'"></ion-icon>
                         </div>
                         <div class="exp-main">
-                          <div class="exp-title">{{ exp.title }}</div>
+                          <div class="exp-title">
+                            {{ exp.title }}
+                            @if (hasLinkedTx(exp)) {
+                              <span class="in-records-pill">In Records</span>
+                            }
+                          </div>
                           <div class="mm-muted small-text">
                             {{ groupName(exp.groupId) }} • {{ payerSummary(exp) }} • {{ exp.occurredAt | date:'mediumDate' }}
                           </div>
@@ -475,6 +516,14 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
                             {{ selfExpenseLabel(exp) }}
                           </div>
                         </div>
+                        <button
+                          type="button"
+                          class="icon-action-btn danger"
+                          (click)="$event.stopPropagation(); confirmDeleteExpense(exp)"
+                          title="Delete"
+                        >
+                          <ion-icon name="trash-outline"></ion-icon>
+                        </button>
                       </div>
                     }
                   </div>
@@ -917,11 +966,28 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
       min-width: 0;
     }
     .exp-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
       font-size: 14px;
       font-weight: 700;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+    .in-records-pill {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--ion-color-primary) 13%, transparent);
+      color: var(--mm-accent-readable);
+      flex-shrink: 0;
+    }
+    .head-mini-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
     }
     .exp-right {
       text-align: right;
@@ -1010,6 +1076,7 @@ const GROUP_COLORS = ['#1976d2', '#2e7d32', '#6a1b9a', '#ef6c00', '#00897b', '#c
 })
 export class SplitsPage {
   private readonly modalCtrl = inject(ModalController);
+  private readonly actionSheetCtrl = inject(ActionSheetController);
   private readonly alertCtrl = inject(AlertController);
   private readonly toastCtrl = inject(ToastController);
   private readonly exportService = inject(ExportService);
@@ -1337,20 +1404,171 @@ export class SplitsPage {
     await toast.present();
   }
 
-  async confirmDeleteExpense(exp: SplitExpense): Promise<void> {
+  hasLinkedTx(exp: SplitExpense): boolean {
+    return Boolean(
+      exp.linkedTransactionId &&
+        this.store.activeTransactions().some((t) => t.id === exp.linkedTransactionId)
+    );
+  }
+
+  async openManageSplitsMenu(): Promise<void> {
+    const sheet = await this.actionSheetCtrl.create({
+      header: 'Manage Splitwise',
+      buttons: [
+        {
+          text: 'Clear Settled History',
+          icon: 'checkmark-done-outline',
+          handler: () => {
+            void this.confirmClearSettled();
+          }
+        },
+        {
+          text: 'Clear All Split Bills (Keep Groups & Friends)',
+          icon: 'receipt-outline',
+          role: 'destructive',
+          handler: () => {
+            void this.confirmClearAllActivity();
+          }
+        },
+        {
+          text: 'Reset All Splitwise Data',
+          icon: 'trash-outline',
+          role: 'destructive',
+          handler: () => {
+            void this.confirmResetAllSplitwise();
+          }
+        },
+        { text: 'Cancel', role: 'cancel' }
+      ]
+    });
+    await sheet.present();
+  }
+
+  async confirmClearGroupExpenses(grp: SplitGroup): Promise<void> {
+    const count = this.selectedGroupExpenses().length;
+    if (count === 0) return;
+    await this.promptClearWithLinkedChoice(
+      `Clear ${grp.name} Bills?`,
+      `Remove ${count} bill${count === 1 ? '' : 's'} from ${grp.name}?`,
+      (alsoDeleteLinked) => this.store.clearGroupSplitExpenses(grp.id, { alsoDeleteLinkedTransactions: alsoDeleteLinked })
+    );
+  }
+
+  async confirmClearFriendExpenses(friend: SplitMember): Promise<void> {
+    const count = this.selectedFriendExpenses().length;
+    if (count === 0) return;
+    await this.promptClearWithLinkedChoice(
+      `Clear History with ${friend.name}?`,
+      `Remove ${count} shared entry${count === 1 ? '' : ' entries'} involving ${friend.name}?`,
+      (alsoDeleteLinked) => this.store.clearFriendSplitExpenses(friend.id, { alsoDeleteLinkedTransactions: alsoDeleteLinked })
+    );
+  }
+
+  async confirmClearSettled(): Promise<void> {
+    await this.promptClearWithLinkedChoice(
+      'Clear Settled History?',
+      'Removes expenses inside groups and friend balances that are already settled up to zero.',
+      (alsoDeleteLinked) => this.store.clearSettledSplitActivity({ alsoDeleteLinkedTransactions: alsoDeleteLinked })
+    );
+  }
+
+  async confirmClearAllActivity(): Promise<void> {
+    const count = this.store.activeSplitExpenses().length;
+    if (count === 0) return;
+    await this.promptClearWithLinkedChoice(
+      'Clear All Split Bills?',
+      `Remove all ${count} split expenses and settlements? Your Groups and Friends list will stay intact.`,
+      (alsoDeleteLinked) => this.store.clearAllSplitExpenses({ alsoDeleteLinkedTransactions: alsoDeleteLinked })
+    );
+  }
+
+  async confirmResetAllSplitwise(): Promise<void> {
+    await this.promptClearWithLinkedChoice(
+      'Reset All Splitwise Data?',
+      'Removes all split bills, settlements, groups, and friends.',
+      async (alsoDeleteLinked) => {
+        await this.store.clearAllSplitwiseData({ alsoDeleteLinkedTransactions: alsoDeleteLinked });
+        this.selectedGroupId.set(null);
+        this.selectedFriendId.set(null);
+        return 1;
+      }
+    );
+  }
+
+  private async promptClearWithLinkedChoice(
+    header: string,
+    message: string,
+    action: (alsoDeleteLinked: boolean) => Promise<number>
+  ): Promise<void> {
     const alert = await this.alertCtrl.create({
-      header: 'Delete Split Entry?',
-      message: `Delete "${exp.title}" (${this.store.formatMoney(exp.totalMinor)})?`,
+      header,
+      message,
       buttons: [
         { text: 'Cancel', role: 'cancel' },
         {
-          text: 'Delete',
+          text: 'Clear Split Only',
+          handler: () => {
+            void action(false).then((n) => this.showClearedToast(n));
+          }
+        },
+        {
+          text: 'Clear Split & Records',
           role: 'destructive',
-          handler: async () => {
-            await this.store.deleteSplitExpense(exp.id);
+          handler: () => {
+            void action(true).then((n) => this.showClearedToast(n));
           }
         }
       ]
+    });
+    await alert.present();
+  }
+
+  private async showClearedToast(count: number): Promise<void> {
+    const toast = await this.toastCtrl.create({
+      message:
+        count > 0
+          ? `Cleared ${count} Splitwise ${count === 1 ? 'entry' : 'entries'}.`
+          : 'No matching settled Splitwise entries to clear.',
+      duration: 2200,
+      position: 'bottom'
+    });
+    await toast.present();
+  }
+
+  async confirmDeleteExpense(exp: SplitExpense): Promise<void> {
+    const hasLinked = this.hasLinkedTx(exp);
+    const alert = await this.alertCtrl.create({
+      header: 'Delete Split Entry?',
+      message: hasLinked
+        ? `Delete "${exp.title}" (${this.store.formatMoney(exp.totalMinor)})? It is also linked to a transaction in Records.`
+        : `Delete "${exp.title}" (${this.store.formatMoney(exp.totalMinor)})?`,
+      buttons: hasLinked
+        ? [
+            { text: 'Cancel', role: 'cancel' },
+            {
+              text: 'Delete Split Only',
+              handler: async () => {
+                await this.store.deleteSplitExpense(exp.id, { alsoDeleteLinkedTransaction: false });
+              }
+            },
+            {
+              text: 'Delete Both',
+              role: 'destructive',
+              handler: async () => {
+                await this.store.deleteSplitExpense(exp.id, { alsoDeleteLinkedTransaction: true });
+              }
+            }
+          ]
+        : [
+            { text: 'Cancel', role: 'cancel' },
+            {
+              text: 'Delete',
+              role: 'destructive',
+              handler: async () => {
+                await this.store.deleteSplitExpense(exp.id);
+              }
+            }
+          ]
     });
     await alert.present();
   }

@@ -3,17 +3,26 @@ package com.fynvo.app.capture;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.ImageDecoder;
 import android.graphics.Matrix;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.pdf.PdfRenderer;
 import android.media.ExifInterface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -29,28 +38,44 @@ public final class ReceiptOcrHelper {
     }
 
     private static final Pattern HERO_CANDIDATE = Pattern.compile(
-        "^(?:[₹?RZTFS§&£$€]|rs\\.?|inr\\.?)?\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)\\s*$",
+        "^(?:[₹?RZTFS§&£$€¥*]|rs\\.?|inr\\.?)?\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)\\s*$",
         Pattern.CASE_INSENSITIVE
     );
     private static final Pattern INLINE_CURRENCY = Pattern.compile(
-        "(?:₹|rs\\.?|inr\\.?)\\s*([1-9][0-9,]*(?:\\.[0-9]{1,2})?|0\\.[0-9]{1,2})",
+        "(?:[₹?§¥*]|rs\\.?|inr\\.?|\\$|€|£)\\s*([1-9][0-9,]*(?:\\.[0-9]{1,2})?|0\\.[0-9]{1,2})",
         Pattern.CASE_INSENSITIVE
     );
     private static final Pattern LABELED_AMOUNT = Pattern.compile(
-        "\\b(?:amount|total(?:\\s+paid)?|grand\\s+total|net\\s+payable|paid\\s+amount)\\s*[:\\-]?\\s*(?:[₹?RZTFS§]|rs\\.?|inr\\.?)?\\s*([1-9][0-9,]*(?:\\.[0-9]{1,2})?)",
+        "(?:\\b(?:grand\\s+total|total\\s+bill|bill\\s+total|total\\s+paid|paid\\s+amount|amount\\s+paid|net\\s+payable|payable\\s+amount|net\\s+total|bill\\s+amount|invoice\\s+total|total\\s+fare|ride\\s+total|to\\s+pay|total\\s+amount|total|amount)\\b|^\\s*paid\\b)\\s*[:\\-]?\\s*(?:[₹?RZTFS§¥*$€£]|rs\\.?|inr\\.?)?\\s*([1-9][0-9,]*(?:\\.[0-9]{1,2})?)",
+        Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern SUBTOTAL_OR_FEE_ROW_KEYWORDS = Pattern.compile(
+        "\\b(?:item\\s+total|sub\\s*total|subtotal|total\\s+(?:savings|discount|tax|mrp|items?|qty|quantity)|delivery(?:\\s+partner)?\\s+fee|handling\\s+(?:fee|charge)|packaging(?:\\s+charges?)?|platform\\s+fee|subscription\\s+fee|small\\s+cart\\s+fee|surge\\s+fee|convenience\\s+fee|service\\s+charge|tip|cgst|sgst|igst|gst|tax(?:es)?|mrp)\\b",
         Pattern.CASE_INSENSITIVE
     );
     private static final Pattern PURE_CURRENCY_TOKEN = Pattern.compile(
-        "^(?:[₹?RZTFS§]|rs\\.?|inr\\.?)$",
+        "^(?:[₹?RZTFS§¥*]|rs\\.?|inr\\.?)$",
         Pattern.CASE_INSENSITIVE
     );
     private static final Pattern PURE_NUMBER_OR_DECIMAL = Pattern.compile(
         "^[0-9][0-9,]*(?:\\.[0-9]{1,2})?$"
     );
+    private static final Pattern PRICE_LIKE_ELEMENT = Pattern.compile(
+        "^(?:[₹?RZTFS§]|rs\\.?|inr\\.?)?\\s*[0-9][0-9,]*(?:\\.[0-9]{1,2})?$",
+        Pattern.CASE_INSENSITIVE
+    );
     private static final Pattern PURE_DECIMAL_TAIL = Pattern.compile("^\\.[0-9]{1,2}$");
     private static final Pattern TIME_PATTERN = Pattern.compile("\\b\\d{1,2}:\\d{2}(?:\\s*[ap]m)?\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern STATUS_BAR_NOISE = Pattern.compile(
+        "^(?:\\d{1,2}:\\d{2}|\\d{1,3}%)$|\\b(?:kb/s|mb/s|volte|vo\\s*lte|5g\\+{0,2}|4g\\+?)\\b",
+        Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern PRECEDING_PROMO_NOISE = Pattern.compile(
+        "\\b(?:up\\s+to|fingerprint|safer\\s+payments|enjoy\\s+seamless|activate\\s+now|check\\s+balance|you\\s+saved|scratch|cashback|reward|offer|voucher|coupon)\\b",
+        Pattern.CASE_INSENSITIVE
+    );
     private static final Pattern NOISE_ROW_KEYWORDS = Pattern.compile(
-        "\\b(?:cashback|reward|scratch|you\\s+won|won\\s+|earn\\s+up\\s+to|get\\s+up\\s+to|offer|voucher|coupon|upi\\s*id|upi\\s*ref|utr|rrn|transaction\\s*id|txn\\s*id|order\\s*id|ref\\.?\\s*no|invoice\\s*no|gstin|ifsc|avl\\.?\\s*bal|available\\s*bal|balance)\\b|\\+91|%|kb/s|mb/s|mah\\b",
+        "\\b(?:you\\s+saved|saved|savings|discount|up\\s+to|fingerprint|safer\\s+payments|enjoy\\s+seamless|activate\\s+now|check\\s+balance|get\\s+help|order\\s+again|review\\s*&\\s*earn|contact\\s+support|download\\s+invoice|still\\s+having\\s+trouble|cashback|reward|scratch|you\\s+won|won\\s+|earn\\s+up\\s+to|get\\s+up\\s+to|offer|voucher|coupon|upi\\s*id|upi\\s*ref|utr|rrn|transaction\\s*id|txn\\s*id|order\\s*id|ref\\.?\\s*no|invoice\\s*no|gstin|ifsc|avl\\.?\\s*bal|available\\s*bal|balance)\\b|\\+91|%|kb/s|mb/s|mah\\b",
         Pattern.CASE_INSENSITIVE
     );
 
@@ -98,31 +123,29 @@ public final class ReceiptOcrHelper {
 
         void finalizeRow(Bitmap bitmap) {
             items.sort(Comparator.comparingInt(a -> a.box.left));
-            StringBuilder sb = new StringBuilder();
-            String prevText = null;
-            for (int i = 0; i < items.size(); i++) {
-                LineItem item = items.get(i);
-                String part = repairSplitRupeeInItem(bitmap, item);
-                if (i == 0) {
-                    sb.append(part);
+            List<String> cleanedParts = new ArrayList<>();
+            String prevPart = null;
+
+            for (LineItem item : items) {
+                String cleaned = stripStrikethroughElements(bitmap, item);
+                if (cleaned.isEmpty()) continue;
+                cleaned = repairSplitRupeeInText(bitmap, item, cleaned);
+                boolean prevCurrency = prevPart != null && PURE_CURRENCY_TOKEN.matcher(prevPart).matches();
+                boolean currNumber = PURE_NUMBER_OR_DECIMAL.matcher(cleaned).matches();
+                boolean currDecimalTail = PURE_DECIMAL_TAIL.matcher(cleaned).matches();
+
+                if (prevCurrency && currNumber && !cleanedParts.isEmpty()) {
+                    cleanedParts.set(cleanedParts.size() - 1, "₹" + cleaned);
+                    prevPart = "₹" + cleaned;
+                } else if (currDecimalTail && !cleanedParts.isEmpty() && prevPart != null && prevPart.matches(".*[0-9]$")) {
+                    cleanedParts.set(cleanedParts.size() - 1, cleanedParts.get(cleanedParts.size() - 1) + cleaned);
+                    prevPart = cleanedParts.get(cleanedParts.size() - 1);
                 } else {
-                    boolean prevCurrency = prevText != null && PURE_CURRENCY_TOKEN.matcher(prevText).matches();
-                    boolean currNumber = PURE_NUMBER_OR_DECIMAL.matcher(part).matches();
-                    boolean currDecimalTail = PURE_DECIMAL_TAIL.matcher(part).matches();
-                    if (prevCurrency && currNumber) {
-                        // Normalize adjacent superscript currency symbol + big number into "₹250"
-                        sb.setLength(sb.length() - prevText.length());
-                        sb.append("₹").append(part);
-                        part = "₹" + part;
-                    } else if (currDecimalTail && prevText != null && prevText.matches(".*[0-9]$")) {
-                        sb.append(part);
-                    } else {
-                        sb.append(' ').append(part);
-                    }
+                    cleanedParts.add(cleaned);
+                    prevPart = cleaned;
                 }
-                prevText = part;
             }
-            mergedText = sb.toString().replaceAll("\\s+", " ").trim();
+            mergedText = String.join(" ", cleanedParts).replaceAll("\\s+", " ").trim();
         }
     }
 
@@ -148,21 +171,87 @@ public final class ReceiptOcrHelper {
         }
 
         final Bitmap ocrBitmap = bitmap;
+        final TextRecognizer recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
         InputImage image = InputImage.fromBitmap(ocrBitmap, 0);
-        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        recognizer
             .process(image)
             .addOnSuccessListener((visionText) -> {
+                String pass1;
                 try {
-                    String formatted = formatAndFixVisionText(ocrBitmap, visionText);
-                    callback.onComplete(formatted);
+                    pass1 = formatAndFixVisionText(ocrBitmap, visionText);
+                } catch (Exception ignored) {
+                    pass1 = "";
+                }
+
+                if (pass1.contains("[HERO_AMOUNT]")) {
+                    if (!ocrBitmap.isRecycled()) ocrBitmap.recycle();
+                    callback.onComplete(pass1);
+                    return;
+                }
+
+                // 2nd-pass high-contrast grayscale OCR fallback for faint thermal bills / low-contrast captures
+                Bitmap enhancedBitmap = null;
+                try {
+                    enhancedBitmap = createHighContrastGrayscaleBitmap(ocrBitmap);
                 } finally {
                     if (!ocrBitmap.isRecycled()) ocrBitmap.recycle();
                 }
+                if (enhancedBitmap == null) {
+                    callback.onComplete(pass1);
+                    return;
+                }
+
+                final Bitmap pass2Bitmap = enhancedBitmap;
+                final String pass1Fallback = pass1;
+                recognizer
+                    .process(InputImage.fromBitmap(pass2Bitmap, 0))
+                    .addOnSuccessListener((visionText2) -> {
+                        String best = pass1Fallback;
+                        try {
+                            String pass2 = formatAndFixVisionText(pass2Bitmap, visionText2);
+                            if (pass2.contains("[HERO_AMOUNT]") || (!pass1Fallback.contains("[HERO_AMOUNT]") && pass2.length() > pass1Fallback.length())) {
+                                best = pass2;
+                            }
+                        } catch (Exception ignored) {
+                            best = pass1Fallback;
+                        } finally {
+                            if (!pass2Bitmap.isRecycled()) pass2Bitmap.recycle();
+                        }
+                        callback.onComplete(best);
+                    })
+                    .addOnFailureListener((err2) -> {
+                        if (!pass2Bitmap.isRecycled()) pass2Bitmap.recycle();
+                        callback.onComplete(pass1Fallback);
+                    });
             })
             .addOnFailureListener((err) -> {
                 if (!ocrBitmap.isRecycled()) ocrBitmap.recycle();
                 callback.onComplete("");
             });
+    }
+
+    private static Bitmap createHighContrastGrayscaleBitmap(Bitmap source) {
+        try {
+            Bitmap out = Bitmap.createBitmap(source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(out);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            ColorMatrix sat = new ColorMatrix();
+            sat.setSaturation(0f);
+            float contrast = 2.1f;
+            float translate = (-0.5f * contrast + 0.5f) * 255f;
+            ColorMatrix contrastMatrix = new ColorMatrix(new float[] {
+                contrast, 0f, 0f, 0f, translate,
+                0f, contrast, 0f, 0f, translate,
+                0f, 0f, contrast, 0f, translate,
+                0f, 0f, 0f, 1f, 0f
+            });
+            sat.postConcat(contrastMatrix);
+            paint.setColorFilter(new ColorMatrixColorFilter(sat));
+            canvas.drawBitmap(source, 0f, 0f, paint);
+            return out;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private static boolean isPdfUri(Context ctx, Uri uri, String intentMime) {
@@ -200,32 +289,58 @@ public final class ReceiptOcrHelper {
         }
     }
 
+    private static byte[] readUriBytes(Context ctx, Uri uri) {
+        try (InputStream is = ctx.getContentResolver().openInputStream(uri)) {
+            if (is == null) return null;
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] chunk = new byte[16384];
+            int n;
+            int total = 0;
+            // Guard at 24 MB so huge raw camera files cannot OOM
+            while ((n = is.read(chunk)) != -1 && total < 24 * 1024 * 1024) {
+                buffer.write(chunk, 0, n);
+                total += n;
+            }
+            return buffer.toByteArray();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private static Bitmap loadNormalizedBitmap(Context ctx, Uri uri) {
         try {
-            int rotationDegrees = readExifRotationDegrees(ctx, uri);
+            byte[] rawBytes = readUriBytes(ctx, uri);
+            Bitmap decoded = null;
+            int rotationDegrees = 0;
 
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            try (InputStream is = ctx.getContentResolver().openInputStream(uri)) {
-                if (is == null) return null;
-                BitmapFactory.decodeStream(is, null, bounds);
-            }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            if (rawBytes != null && rawBytes.length > 0) {
+                rotationDegrees = readExifRotationDegrees(rawBytes);
 
-            int sample = 1;
-            int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
-            while (maxDim / sample > 2400) {
-                sample *= 2;
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, bounds);
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    int sample = 1;
+                    int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+                    while (maxDim / sample > 2400) {
+                        sample *= 2;
+                    }
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inSampleSize = sample;
+                    opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                    decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, opts);
+                }
             }
 
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = sample;
-            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            Bitmap decoded;
-            try (InputStream is2 = ctx.getContentResolver().openInputStream(uri)) {
-                if (is2 == null) return null;
-                decoded = BitmapFactory.decodeStream(is2, null, opts);
+            // Fallback for Android 9+ ContentProvider / HEIC / Photo Picker streams
+            if (decoded == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                ImageDecoder.Source src = ImageDecoder.createSource(ctx.getContentResolver(), uri);
+                decoded = ImageDecoder.decodeBitmap(src, (decoder, info, s) -> {
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                });
+                rotationDegrees = 0;
             }
+
             if (decoded == null) return null;
 
             if (rotationDegrees != 0) {
@@ -256,9 +371,8 @@ public final class ReceiptOcrHelper {
         }
     }
 
-    private static int readExifRotationDegrees(Context ctx, Uri uri) {
-        try (InputStream is = ctx.getContentResolver().openInputStream(uri)) {
-            if (is == null) return 0;
+    private static int readExifRotationDegrees(byte[] rawBytes) {
+        try (InputStream is = new ByteArrayInputStream(rawBytes)) {
             ExifInterface exif = new ExifInterface(is);
             int orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
             switch (orientation) {
@@ -276,14 +390,87 @@ public final class ReceiptOcrHelper {
         }
     }
 
-    private static String repairSplitRupeeInItem(Bitmap bitmap, LineItem item) {
-        String raw = item.text;
-        // Handle "7 500" or "3 250.00" where ML Kit inserted a space between misread ₹ and digits
-        String compact = raw.replaceAll("\\s+", "");
-        if (compact.length() >= 2 && (compact.startsWith("7") || compact.startsWith("3") || compact.startsWith("2"))) {
+    private static String stripStrikethroughElements(Bitmap bitmap, LineItem item) {
+        List<Text.Element> elements = item.line.getElements();
+        if (elements.isEmpty()) return item.text;
+
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < elements.size(); i++) {
+            Text.Element el = elements.get(i);
+            String elText = el.getText() != null ? el.getText().trim() : "";
+            if (elText.isEmpty()) continue;
+
+            // Detect strikethrough price tokens like "₹469", "₹421", "₹35", "₹50", "42.00"
+            String compactEl = elText.replaceAll("\\s+", "");
+            if (compactEl.length() >= 3 && PRICE_LIKE_ELEMENT.matcher(compactEl).matches()) {
+                Rect box = el.getBoundingBox();
+                if (box != null && hasHorizontalStrikethrough(bitmap, box)) {
+                    continue;
+                }
+            }
+
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(elText);
+        }
+        return sb.toString().trim();
+    }
+
+    /**
+     * Checks whether a multi-character price bounding box has a continuous horizontal strikethrough stroke
+     * across 36%..66% of its height (covering both digits and inter-digit spaces).
+     */
+    private static boolean hasHorizontalStrikethrough(Bitmap bitmap, Rect rawBox) {
+        int left = Math.max(0, rawBox.left);
+        int right = Math.min(bitmap.getWidth() - 1, rawBox.right);
+        int top = Math.max(0, rawBox.top);
+        int bottom = Math.min(bitmap.getHeight() - 1, rawBox.bottom);
+        int w = right - left;
+        int h = bottom - top;
+        // Only treat small/medium price tags (< 56px tall) as strikethrough candidates so hero totals are never dropped
+        if (w < 20 || h < 10 || h >= 56) return false;
+
+        int pad = 4;
+        double bgLum = (
+            luminance(bitmap.getPixel(Math.max(0, left - pad), Math.max(0, top - pad))) +
+            luminance(bitmap.getPixel(Math.min(bitmap.getWidth() - 1, right + pad), Math.max(0, top - pad))) +
+            luminance(bitmap.getPixel(Math.max(0, left - pad), Math.min(bitmap.getHeight() - 1, bottom + pad))) +
+            luminance(bitmap.getPixel(Math.min(bitmap.getWidth() - 1, right + pad), Math.min(bitmap.getHeight() - 1, bottom + pad)))
+        ) / 4.0;
+
+        int startY = Math.max(0, Math.round(h * 0.36f));
+        int endY = Math.min(h - 1, Math.round(h * 0.64f));
+        for (int y = startY; y <= endY; y++) {
+            int fgPixels = 0;
+            for (int x = 0; x < w; x++) {
+                double pxLum = luminance(bitmap.getPixel(left + x, top + y));
+                if (Math.abs(pxLum - bgLum) > 22.0) {
+                    fgPixels++;
+                }
+            }
+            if ((float) fgPixels / w >= 0.88f) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String repairSplitRupeeInText(Bitmap bitmap, LineItem item, String raw) {
+        String trimmed = raw.trim();
+        // Handle ML Kit Latin misreads of '₹' such as "?272", "¥272", "*272", "R272", "F272", "Z272", "7 500", "3250.00"
+        String compact = trimmed.replaceAll("\\s+", "");
+        if (compact.length() >= 2) {
+            char first = compact.charAt(0);
             String rest = compact.substring(1);
-            if (PURE_NUMBER_OR_DECIMAL.matcher(rest).matches() && firstGlyphLooksLikeRupeeSymbol(bitmap, item.line, compact)) {
-                return "₹" + rest;
+            if (PURE_NUMBER_OR_DECIMAL.matcher(rest).matches()) {
+                if (first == '?' || first == '§' || first == '¥' || first == '*') {
+                    return "₹" + rest;
+                }
+                if ((first == '7' || first == '3' || first == '2' || first == 'R' || first == 'r'
+                        || first == 'F' || first == 'f' || first == 'Z' || first == 'z'
+                        || first == 'T' || first == 't' || first == 'S' || first == 'E')
+                    && firstGlyphLooksLikeRupeeSymbol(bitmap, item.line, compact)) {
+                    return "₹" + rest;
+                }
             }
         }
         return raw;
@@ -293,6 +480,7 @@ public final class ReceiptOcrHelper {
         if (visionText == null) return "";
         int imgH = Math.max(1, bitmap.getHeight());
         float topCut = imgH * 0.042f;
+        float topStatusLeakCut = imgH * 0.068f;
         float bottomCut = imgH * 0.955f;
 
         List<LineItem> rawItems = new ArrayList<>();
@@ -304,6 +492,9 @@ public final class ReceiptOcrHelper {
                 if (box == null) continue;
                 if (box.top < topCut || box.bottom > bottomCut) {
                     continue; // Skip phone status bar & gesture/nav bar
+                }
+                if (box.top < topStatusLeakCut && STATUS_BAR_NOISE.matcher(raw).find()) {
+                    continue;
                 }
                 rawItems.add(new LineItem(line, raw, box));
             }
@@ -330,61 +521,141 @@ public final class ReceiptOcrHelper {
         }
 
         StringBuilder body = new StringBuilder();
-        String bestHeroAmount = null;
-        int bestHeroScore = -1;
-
+        List<VisualRow> nonEmptyRows = new ArrayList<>();
         for (VisualRow row : rows) {
             row.finalizeRow(bitmap);
             if (row.mergedText.isEmpty()) continue;
+            nonEmptyRows.add(row);
             body.append(row.mergedText).append('\n');
+        }
 
-            String candidateAmount = evaluateRowHeroCandidate(bitmap, row);
+        String bestHeroAmount = null;
+        int bestHeroScore = -1;
+        int bestHeroRowIndex = -1;
+
+        int imgW = Math.max(1, bitmap.getWidth());
+        for (int i = 0; i < nonEmptyRows.size(); i++) {
+            VisualRow row = nonEmptyRows.get(i);
+            String prevRowText = i > 0 ? nonEmptyRows.get(i - 1).mergedText : "";
+            String candidateAmount = evaluateRowHeroCandidate(bitmap, row, prevRowText, imgW);
             if (candidateAmount != null) {
                 int score = scoreHeroRow(row, imgH);
                 if (score > bestHeroScore) {
                     bestHeroScore = score;
                     bestHeroAmount = candidateAmount;
+                    bestHeroRowIndex = i;
                 }
             }
         }
 
+        String heroMerchant = detectSpatialMerchant(nonEmptyRows, bestHeroRowIndex);
+        StringBuilder prefix = new StringBuilder();
         if (bestHeroAmount != null && !bestHeroAmount.isEmpty()) {
-            return "[HERO_AMOUNT] ₹" + bestHeroAmount + "\n" + body.toString().trim();
+            prefix.append("[HERO_AMOUNT] ₹").append(bestHeroAmount).append('\n');
         }
-        return body.toString().trim();
+        if (heroMerchant != null && !heroMerchant.isEmpty()) {
+            prefix.append("[HERO_MERCHANT] ").append(heroMerchant).append('\n');
+        }
+        return (prefix.toString() + body.toString()).trim();
+    }
+
+    private static String detectSpatialMerchant(List<VisualRow> rows, int heroRowIdx) {
+        // 1. CRED / UPI receipt pattern: standalone merchant name immediately above the hero amount row
+        if (heroRowIdx > 0 && heroRowIdx < rows.size()) {
+            String heroText = rows.get(heroRowIdx).mergedText.toLowerCase(Locale.ROOT);
+            boolean hasCredOrDirectCard =
+                heroText.contains("successful") || HERO_CANDIDATE.matcher(heroText.replaceAll("\\s+", "")).matches();
+            if (hasCredOrDirectCard) {
+                String above = rows.get(heroRowIdx - 1).mergedText.trim();
+                if (isCleanSpatialMerchantLine(above) && !above.contains("₹")) {
+                    return above;
+                }
+            }
+        }
+
+        // 2. Delivery app Order Details pattern: "Order Details" -> optional "Order was delivered" -> Merchant Name
+        for (int i = 0; i < rows.size() - 1; i++) {
+            String line = rows.get(i).mergedText.toLowerCase(Locale.ROOT);
+            if (line.contains("order details")) {
+                for (int j = i + 1; j < Math.min(rows.size(), i + 4); j++) {
+                    String cand = rows.get(j).mergedText.trim();
+                    String low = cand.toLowerCase(Locale.ROOT);
+                    if (low.contains("delivered") || low.contains("arrived") || low.contains("support")) continue;
+                    if (low.startsWith("order ") || low.startsWith("order#") || low.contains("items in order")) break;
+                    if (isCleanSpatialMerchantLine(cand)) {
+                        return cand;
+                    }
+                    break;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isCleanSpatialMerchantLine(String line) {
+        if (line == null) return false;
+        String clean = line.trim();
+        if (clean.length() < 2 || clean.length() > 44) return false;
+        String lower = clean.toLowerCase(Locale.ROOT);
+        if (NOISE_ROW_KEYWORDS.matcher(clean).find() || LABELED_AMOUNT.matcher(clean).find() || SUBTOTAL_OR_FEE_ROW_KEYWORDS.matcher(clean).find()) {
+            return false;
+        }
+        if (lower.matches("^(?:to|from|paid\\s+to|sent\\s+to|transaction\\s+successful|payment\\s+successful|completed|successful|cred|upi|bill\\s+summary|order\\s+details).*$")) {
+            return false;
+        }
+        return !clean.matches("^[0-9₹.,\\s:/\\-]+$") && !clean.contains("@");
     }
 
     private static int scoreHeroRow(VisualRow row, int imgH) {
-        int score = row.maxFontHeight * 3;
+        int maxAmountGlyphH = row.maxFontHeight;
+        for (LineItem item : row.items) {
+            if (INLINE_CURRENCY.matcher(item.text).find() || PURE_NUMBER_OR_DECIMAL.matcher(item.text.trim()).matches()) {
+                maxAmountGlyphH = Math.max(maxAmountGlyphH, item.box.height());
+            }
+        }
+        int score = maxAmountGlyphH * 3;
         float relY = (float) row.bounds.centerY() / imgH;
         // UPI apps place the hero payment amount in the upper-middle card area
         if (relY >= 0.08f && relY <= 0.58f) {
             score += 36;
         }
-        String lower = row.mergedText.toLowerCase(Locale.ROOT);
-        if (row.mergedText.contains("₹") || lower.contains("rs") || lower.contains("inr")) {
+        if (row.mergedText.contains("₹") || row.mergedText.toLowerCase(Locale.ROOT).contains("rs") || row.mergedText.toLowerCase(Locale.ROOT).contains("inr")) {
             score += 22;
         }
         if (HERO_CANDIDATE.matcher(row.mergedText.replaceAll("\\s+", "")).matches()) {
             score += 24;
         }
         if (LABELED_AMOUNT.matcher(row.mergedText).find()) {
-            score += 32;
+            // Explicit final total rows (e.g. "Total Bill ₹272", "Paid ₹462.44") beat small per-item amounts
+            score += 140;
         }
         return score;
     }
 
-    private static String evaluateRowHeroCandidate(Bitmap bitmap, VisualRow row) {
+    private static String evaluateRowHeroCandidate(Bitmap bitmap, VisualRow row, String prevRowText, int imgW) {
         String raw = row.mergedText;
         String lower = raw.toLowerCase(Locale.ROOT);
 
         if (NOISE_ROW_KEYWORDS.matcher(raw).find() || TIME_PATTERN.matcher(raw).find()) {
             return null;
         }
+        if (prevRowText != null && PRECEDING_PROMO_NOISE.matcher(prevRowText).find()) {
+            return null;
+        }
+
+        // Do not let itemized bill lines ("Item total ₹380.00", "Subtotal 420.00", "CGST 7.50") match LABELED_AMOUNT
+        if (SUBTOTAL_OR_FEE_ROW_KEYWORDS.matcher(raw).find()) {
+            return null;
+        }
 
         Matcher labeled = LABELED_AMOUNT.matcher(raw);
         if (labeled.find()) {
-            return sanitizeHeroNumber(labeled.group(1), true);
+            // Prefer rightmost currency/decimal on labeled total rows (handles "Total Bill ₹469 ₹272" and printed "Total 315.00")
+            String lastCurrency = extractLastCurrencyAmount(raw);
+            if (lastCurrency != null) {
+                return sanitizeHeroNumber(lastCurrency, true);
+            }
+            return sanitizeHeroNumber(extractLastLabeledNumber(raw, labeled.group(1)), true);
         }
 
         if (lower.contains(":")) {
@@ -396,14 +667,34 @@ public final class ReceiptOcrHelper {
         Matcher m = HERO_CANDIDATE.matcher(compact);
         if (!m.matches()) {
             Matcher inline = INLINE_CURRENCY.matcher(raw);
-            return inline.find() ? sanitizeHeroNumber(inline.group(1), true) : null;
+            if (inline.find()) {
+                return sanitizeHeroNumber(inline.group(1), true);
+            }
+            // If ML Kit completely dropped '₹', still recover hero amounts on "272 SUCCESSFUL" or right-aligned rows ("TAJA CAKE HOUSE 120")
+            if (lower.contains("successful") || lower.contains("completed") || lower.contains("paid")) {
+                String bare = extractLastLabeledNumber(raw, null);
+                String safe = sanitizeHeroNumber(bare, true);
+                if (safe != null) return safe;
+            }
+            if (row.items.size() >= 2 && row.items.size() <= 4) {
+                LineItem lastItem = row.items.get(row.items.size() - 1);
+                String tailCompact = lastItem.text.replaceAll("\\s+", "");
+                if (lastItem.box.left >= imgW * 0.50f && HERO_CANDIDATE.matcher(tailCompact).matches()) {
+                    Matcher tm = HERO_CANDIDATE.matcher(tailCompact);
+                    if (tm.matches()) {
+                        return sanitizeHeroNumber(tm.group(1), tailCompact.contains("₹"));
+                    }
+                }
+            }
+            return null;
         }
 
         String num = m.group(1);
         if (num == null) return null;
 
         boolean hasExplicitCurrency =
-            lower.contains("₹") || lower.contains("rs") || lower.contains("inr");
+            lower.contains("₹") || lower.contains("rs") || lower.contains("inr")
+                || lower.contains("?") || lower.contains("¥") || lower.contains("§");
         if (!hasExplicitCurrency && num.length() >= 2 && (num.startsWith("7") || num.startsWith("3") || num.startsWith("2"))) {
             if (!row.items.isEmpty() && firstGlyphLooksLikeRupeeSymbol(bitmap, row.items.get(0).line, compact)) {
                 num = num.substring(1);
@@ -412,6 +703,24 @@ public final class ReceiptOcrHelper {
         }
 
         return sanitizeHeroNumber(num, hasExplicitCurrency);
+    }
+
+    private static String extractLastCurrencyAmount(String raw) {
+        Matcher inline = INLINE_CURRENCY.matcher(raw);
+        String last = null;
+        while (inline.find()) {
+            last = inline.group(1);
+        }
+        return last;
+    }
+
+    private static String extractLastLabeledNumber(String raw, String fallback) {
+        Matcher numMatcher = Pattern.compile("\\b([1-9][0-9,]*(?:\\.[0-9]{1,2})?)\\b").matcher(raw);
+        String last = null;
+        while (numMatcher.find()) {
+            last = numMatcher.group(1);
+        }
+        return last != null ? last : fallback;
     }
 
     private static String sanitizeHeroNumber(String num, boolean hasExplicitCurrency) {
@@ -490,18 +799,18 @@ public final class ReceiptOcrHelper {
             int fgPixels = 0;
             for (int x = 0; x < w; x++) {
                 double pxLum = luminance(bitmap.getPixel(left + x, top + y));
-                if (Math.abs(pxLum - bgLum) > 32.0) {
+                if (Math.abs(pxLum - bgLum) > 22.0) {
                     fgPixels++;
                 }
             }
             float coverage = (float) fgPixels / w;
-            if (coverage >= 0.40f) {
+            if (coverage >= 0.30f) {
                 if (!inBar) {
                     inBar = true;
                     barTransitions++;
                 }
                 gapRows = 0;
-            } else if (coverage <= 0.28f && inBar) {
+            } else if (coverage <= 0.24f && inBar) {
                 gapRows++;
                 if (gapRows >= 1) {
                     inBar = false;

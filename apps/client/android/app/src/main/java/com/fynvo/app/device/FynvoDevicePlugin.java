@@ -7,11 +7,14 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.view.Window;
+import android.view.WindowManager;
 import androidx.activity.result.ActivityResult;
 import androidx.annotation.NonNull;
 import androidx.biometric.BiometricManager;
@@ -41,6 +44,86 @@ public class FynvoDevicePlugin extends Plugin {
 
     private static final String BACKUP_PREFIX = "fynvo-auto-backup-";
     private static final String DEFAULT_FOLDER_SUBPATH = "Fynvo Backups";
+    private static final String SECURITY_PREFS = "fynvo_device_security";
+    private static final String KEY_PRIVACY_LOCK_ENABLED = "lock_enabled";
+
+    private volatile boolean biometricPromptInFlight = false;
+    private volatile boolean pendingPromptOnResume = false;
+
+    public static boolean isPrivacyLockEnabled(Context ctx) {
+        return ctx.getApplicationContext()
+            .getSharedPreferences(SECURITY_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_PRIVACY_LOCK_ENABLED, false);
+    }
+
+    public static void applySavedWindowSecurity(Activity activity) {
+        if (activity == null) return;
+        applyWindowSecurity(activity, isPrivacyLockEnabled(activity));
+    }
+
+    public static void applyWindowSecurity(Activity activity, boolean enabled) {
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            Window window = activity.getWindow();
+            if (window != null) {
+                if (enabled) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try {
+                    activity.setRecentsScreenshotEnabled(!enabled);
+                } catch (Exception ignored) {}
+            }
+        });
+    }
+
+    @Override
+    protected void handleOnPause() {
+        super.handleOnPause();
+        if (isPrivacyLockEnabled(getContext()) && !biometricPromptInFlight) {
+            pendingPromptOnResume = true;
+            notifyListeners("lockRequired", new JSObject(), true);
+        }
+    }
+
+    @Override
+    protected void handleOnStop() {
+        super.handleOnStop();
+        if (isPrivacyLockEnabled(getContext()) && !biometricPromptInFlight) {
+            pendingPromptOnResume = true;
+            notifyListeners("lockRequired", new JSObject(), true);
+        }
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        applySavedWindowSecurity(getActivity());
+        boolean shouldLock = pendingPromptOnResume && isPrivacyLockEnabled(getContext());
+        pendingPromptOnResume = false;
+        JSObject data = new JSObject();
+        data.put("lockRequired", shouldLock);
+        notifyListeners("appResumed", data, false);
+    }
+
+    @PluginMethod
+    public void setPrivacyScreen(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        SharedPreferences sp = getContext()
+            .getApplicationContext()
+            .getSharedPreferences(SECURITY_PREFS, Context.MODE_PRIVATE);
+        sp.edit().putBoolean(KEY_PRIVACY_LOCK_ENABLED, enabled).apply();
+        if (!enabled) {
+            pendingPromptOnResume = false;
+        }
+        applyWindowSecurity(getActivity(), enabled);
+        JSObject res = new JSObject();
+        res.put("enabled", enabled);
+        call.resolve(res);
+    }
 
     @PluginMethod
     public void checkBiometricSupport(PluginCall call) {
@@ -79,6 +162,8 @@ public class FynvoDevicePlugin extends Plugin {
             call.getBoolean("allowDeviceCredential", true)
         );
 
+        biometricPromptInFlight = true;
+        pendingPromptOnResume = false;
         FragmentActivity fragmentActivity = (FragmentActivity) activity;
         fragmentActivity.runOnUiThread(() -> {
             try {
@@ -91,6 +176,7 @@ public class FynvoDevicePlugin extends Plugin {
                         public void onAuthenticationSucceeded(
                             @NonNull BiometricPrompt.AuthenticationResult result
                         ) {
+                            biometricPromptInFlight = false;
                             if (settled.compareAndSet(false, true)) {
                                 JSObject ok = new JSObject();
                                 ok.put("authenticated", true);
@@ -100,6 +186,7 @@ public class FynvoDevicePlugin extends Plugin {
 
                         @Override
                         public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                            biometricPromptInFlight = false;
                             if (settled.compareAndSet(false, true)) {
                                 JSObject err = new JSObject();
                                 err.put("authenticated", false);
@@ -137,6 +224,7 @@ public class FynvoDevicePlugin extends Plugin {
 
                 prompt.authenticate(builder.build());
             } catch (Exception ex) {
+                biometricPromptInFlight = false;
                 JSObject err = new JSObject();
                 err.put("authenticated", false);
                 err.put("error", ex.getMessage() != null ? ex.getMessage() : "Biometric failed");

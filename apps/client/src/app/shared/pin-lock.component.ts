@@ -91,7 +91,13 @@ export class PinLockComponent implements OnInit {
   readonly error = signal<string | null>(null);
 
   async ngOnInit(): Promise<void> {
-    await this.unlock();
+    if (
+      this.pinService.appIsActive() &&
+      !this.pinService.biometricPromptActive() &&
+      (typeof document === 'undefined' || document.visibilityState !== 'hidden')
+    ) {
+      await this.unlock();
+    }
   }
 
   async unlock(): Promise<void> {

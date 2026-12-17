@@ -11,6 +11,8 @@ import {
 import {
   advanceRecurringIsoDate,
   extractReceiptTimestampIso,
+  findExactDuplicateMatch,
+  matchAccountForText,
   matchCategoryForText,
   parseTransactionText
 } from '../utils/transaction-parser.js';
@@ -284,6 +286,326 @@ describe('transaction parser & auto-categorizer', () => {
     assert.equal(parsedDt.getDate(), 11);
     assert.equal(parsedDt.getHours(), 20);
     assert.equal(parsedDt.getMinutes(), 45);
+  });
+
+  it('extracts accurate total, merchant, items, date, and account across Zepto, CRED, PhonePe, GPay, and Zomato screenshots', () => {
+    const accounts = [
+      {
+        id: 'acc-hdfc',
+        name: 'HDFC *6026',
+        icon: 'business-outline',
+        color: '#2563EB',
+        initialBalanceMinor: 0,
+        includeInTotal: true,
+        sortOrder: 0,
+        accountKind: 'bank' as const,
+        updatedAt: '2026-12-01T00:00:00Z',
+        deletedAt: null
+      },
+      {
+        id: 'acc-cc',
+        name: 'Millennia Card 7716',
+        icon: 'card-outline',
+        color: '#7C3AED',
+        initialBalanceMinor: 0,
+        includeInTotal: true,
+        sortOrder: 1,
+        accountKind: 'credit_card' as const,
+        updatedAt: '2026-12-01T00:00:00Z',
+        deletedAt: null
+      }
+    ];
+
+    // 1. Zepto Order Bill Summary (with strikethrough fallback total + 5 bill items)
+    const zeptoOcr = [
+      'Order #KTNNSBEWM58886',
+      'Delivered',
+      'Arrived in 4 MINS',
+      '4 items in order',
+      'Tomato Local ₹19',
+      '500 g • 1 unit',
+      'Soham Housewares Cookie Cutter | Easy to Use ₹137',
+      '12 pcs • 1 unit',
+      'Nandini Standardized Fresh Milk | Pouch ₹32',
+      '500 ml • 1 unit',
+      'Organically Grown Onion ₹71',
+      '500 g • 1 unit',
+      'Bill Summary',
+      'Item Total ₹259',
+      'Delivery Fee FREE',
+      'Handling Fee ₹13',
+      'Total Bill ₹469 ₹272',
+      'Review & Earn',
+      'Order Again'
+    ].join('\n');
+    const zepto = parseTransactionText(zeptoOcr, { allowBareReceiptAmount: true });
+    assert.ok(zepto);
+    assert.equal(zepto.type, 'expense');
+    assert.equal(zepto.amountMinor, 27200);
+    assert.equal(zepto.merchant, 'Zepto');
+    assert.equal(zepto.items?.length, 5);
+    assert.equal(computeLineItemsTotalMinor(zepto.items!), 27200);
+
+    // 2. CRED UPI receipt (ordinal date + short year + standalone merchant header)
+    const credOcr = [
+      'Zepto',
+      '₹272 SUCCESSFUL',
+      "06:20pm, 16th dec'26",
+      'HDFC Bank',
+      'XXXXXXXXXXX6026 UPI>',
+      'Check balance',
+      'CRED transaction ID',
+      '1d6e39b3-269f-4bcc-8e5a-c25e707e1c30',
+      'paid from UPI ID',
+      '******9799@yescred'
+    ].join('\n');
+    const cred = parseTransactionText(credOcr, { allowBareReceiptAmount: true });
+    assert.ok(cred);
+    assert.equal(cred.type, 'expense');
+    assert.equal(cred.amountMinor, 27200);
+    assert.equal(cred.merchant, 'Zepto');
+    assert.equal(matchAccountForText(credOcr, accounts)?.id, 'acc-hdfc');
+    const credTs = extractReceiptTimestampIso(credOcr, new Date('2026-12-17T04:00:00Z'));
+    assert.ok(credTs);
+    const credDate = new Date(credTs);
+    assert.equal(credDate.getFullYear(), 2026);
+    assert.equal(credDate.getMonth(), 11);
+    assert.equal(credDate.getDate(), 16);
+    assert.equal(credDate.getHours(), 18);
+    assert.equal(credDate.getMinutes(), 20);
+
+    // 3. PhonePe receipt (inline ₹120 on merchant row + ₹10,000 fingerprint promo trap + XXXXXX6026)
+    const phonePeOcr = [
+      'Transaction Successful',
+      '05:53 pm on 16 Dec 2026',
+      'Paid to',
+      'TAJA CAKE HOUSE ₹120',
+      'ppr.03006.10012024.00331931@cnrb',
+      'PhonePe Transaction ID',
+      'T2612161753061133548743',
+      'Debited from',
+      'XXXXXX6026 ₹120',
+      'UTR: 720199720418',
+      'Pay securely with fingerprint',
+      'Enjoy seamless and safer payments up to',
+      '₹10,000.',
+      'Activate Now'
+    ].join('\n');
+    const phonePe = parseTransactionText(phonePeOcr, { allowBareReceiptAmount: true });
+    assert.ok(phonePe);
+    assert.equal(phonePe.type, 'expense');
+    assert.equal(phonePe.amountMinor, 12000);
+    assert.equal(phonePe.merchant, 'TAJA CAKE HOUSE');
+    assert.equal(matchAccountForText(phonePeOcr, accounts)?.id, 'acc-hdfc');
+
+    // 4. Google Pay receipt
+    const gpayOcr = [
+      'To Zomato Media Private Limited',
+      '₹438.74',
+      'Zomato Payment',
+      'Completed',
+      '29 Nov 2026, 11:06 pm',
+      'HDFC Bank 6026',
+      'To: Zomato Media Private Limited',
+      'From: SASIKUMAR KESAVAN (HDFC Bank)',
+      'Google transaction ID',
+      'CICAgPjnq5b8AQ'
+    ].join('\n');
+    const gpay = parseTransactionText(gpayOcr, { allowBareReceiptAmount: true });
+    assert.ok(gpay);
+    assert.equal(gpay.type, 'expense');
+    assert.equal(gpay.amountMinor, 43874);
+    assert.equal(cleanMerchantName(gpay.merchant), 'Zomato');
+    assert.equal(matchAccountForText(gpayOcr, accounts)?.id, 'acc-hdfc');
+
+    // 5. Zomato Order Details (restaurant merchant + 5 bill items + savings banner + card 7716)
+    const zomatoOrderOcr = [
+      'Order Details',
+      'Order was delivered',
+      'Meghana Foods',
+      'Electronic City, Bangalore',
+      'Order ID: #8941051237',
+      '1 x Paneer Biryani ₹380',
+      'Bill Summary',
+      'Item total ₹380.00',
+      'GST (govt. taxes) ₹22.45',
+      'Restaurant packaging charges ₹15.00',
+      'Delivery partner fee FREE',
+      'Platform fee ₹14.99',
+      'Gold subscription fee ₹30.00',
+      'Paid ₹462.44',
+      'You saved ₹42.00 on this order!',
+      'Payment method',
+      'Paid via: Card (XXXX XXXX 7716)'
+    ].join('\n');
+    const zomatoOrder = parseTransactionText(zomatoOrderOcr, { allowBareReceiptAmount: true });
+    assert.ok(zomatoOrder);
+    assert.equal(zomatoOrder.type, 'expense');
+    assert.equal(zomatoOrder.amountMinor, 46244);
+    assert.equal(zomatoOrder.merchant, 'Meghana Foods');
+    assert.equal(zomatoOrder.items?.length, 5);
+    assert.equal(zomatoOrder.items?.[0]?.title, 'Paneer Biryani');
+    assert.equal(zomatoOrder.items?.[0]?.quantity, 1);
+    assert.equal(computeLineItemsTotalMinor(zomatoOrder.items!), 46244);
+    assert.equal(matchAccountForText(zomatoOrderOcr, accounts)?.id, 'acc-cc');
+
+    // 6. Printed restaurant paper bill without ₹ symbols
+    const paperBillOcr = [
+      'SAGAR RATNA',
+      'Tax Invoice',
+      '2 x Masala Dosa 240.00',
+      '1 x Filter Coffee 60.00',
+      'CGST 7.50',
+      'SGST 7.50',
+      'Total 315.00'
+    ].join('\n');
+    const paperBill = parseTransactionText(paperBillOcr, { allowBareReceiptAmount: true });
+    assert.ok(paperBill);
+    assert.equal(paperBill.type, 'expense');
+    assert.equal(paperBill.amountMinor, 31500);
+    assert.equal(paperBill.merchant, 'SAGAR RATNA');
+    assert.equal(paperBill.items?.length, 4);
+    assert.equal(computeLineItemsTotalMinor(paperBill.items!), 31500);
+
+    // 7. Paytm & Ride/Quick-Commerce variations
+    const paytmPaidAt = parseTransactionText(
+      [
+        'Paid Successfully',
+        '₹85',
+        'Paid at BharatPe Merchant',
+        'Sent from HDFC Bank XX6026'
+      ].join('\n'),
+      { allowBareReceiptAmount: true }
+    );
+    assert.ok(paytmPaidAt);
+    assert.equal(paytmPaidAt.type, 'expense');
+    assert.equal(paytmPaidAt.amountMinor, 8500);
+    assert.equal(paytmPaidAt.merchant, 'BharatPe Merchant');
+    assert.equal(matchAccountForText('Sent from HDFC Bank XX6026', accounts)?.id, 'acc-hdfc');
+
+    const uberRide = parseTransactionText(
+      [
+        'Thank you for riding with Uber',
+        'Subtotal ₹175.00',
+        'Total Fare ₹185.50'
+      ].join('\n'),
+      { allowBareReceiptAmount: true }
+    );
+    assert.ok(uberRide);
+    assert.equal(uberRide.type, 'expense');
+    assert.equal(uberRide.amountMinor, 18550);
+    assert.equal(uberRide.merchant, 'Uber');
+
+    // 8. Real ML Kit Latin output where '₹' is dropped or misread (*, ?, F, missing symbol)
+    const credDroppedRupee = parseTransactionText(
+      [
+        'Zepto',
+        '272 SUCCESSFUL',
+        "06:20pm, 16th dec'26",
+        'HDFC Bank',
+        'XXXXXXXXXXX6026 UPI>'
+      ].join('\n'),
+      { allowBareReceiptAmount: true }
+    );
+    assert.ok(credDroppedRupee);
+    assert.equal(credDroppedRupee.amountMinor, 27200);
+    assert.equal(credDroppedRupee.merchant, 'Zepto');
+
+    const phonePeMisreadRupee = parseTransactionText(
+      [
+        'Transaction Successful',
+        'Paid to',
+        'TAJA CAKE HOUSE F120',
+        'Debited from',
+        'XXXXXX6026 *120'
+      ].join('\n'),
+      { allowBareReceiptAmount: true }
+    );
+    assert.ok(phonePeMisreadRupee);
+    assert.equal(phonePeMisreadRupee.amountMinor, 12000);
+    assert.equal(phonePeMisreadRupee.merchant, 'TAJA CAKE HOUSE');
+
+    const gpayDroppedRupee = parseTransactionText(
+      [
+        'To Zomato Media Private Limited',
+        'Zomato Payment',
+        'Completed',
+        'Payment of 438.74 completed'
+      ].join('\n'),
+      { allowBareReceiptAmount: true }
+    );
+    assert.ok(gpayDroppedRupee);
+    assert.equal(gpayDroppedRupee.amountMinor, 43874);
+  });
+
+  it('matches exact duplicate receipts by reference/fingerprint while allowing re-capture after delete or distinct orders', () => {
+    const firstOrder = parseTransactionText(
+      [
+        'Order #KTNNSBEWM58886',
+        'Bill Summary',
+        'Tomato Local ₹259',
+        'Handling Fee ₹13',
+        'Total Bill ₹272'
+      ].join('\n'),
+      { allowBareReceiptAmount: true, occurredAtIso: '2026-12-17T06:00:00Z' }
+    );
+    assert.ok(firstOrder);
+    assert.equal(firstOrder.externalRef, 'KTNNSBEWM58886');
+    assert.ok(firstOrder.captureFingerprint);
+
+    // Saved transaction whose note was manually renamed by the user later
+    const activeTx = {
+      id: 'tx-zepto-1',
+      type: firstOrder.type,
+      amountMinor: firstOrder.amountMinor,
+      accountId: 'acc-hdfc',
+      toAccountId: null,
+      categoryId: 'cat-groceries',
+      note: 'Weekly Veggies (Renamed)',
+      occurredAt: '2026-12-17T06:00:00Z',
+      externalRef: firstOrder.externalRef,
+      captureFingerprint: firstOrder.captureFingerprint,
+      updatedAt: '2026-12-17T06:00:00Z',
+      deletedAt: null
+    };
+
+    // 1. Re-scanning the exact same screenshot hours later catches the exact duplicate despite renamed note
+    const rescanLater = parseTransactionText(
+      [
+        'Order #KTNNSBEWM58886',
+        'Bill Summary',
+        'Tomato Local ₹259',
+        'Handling Fee ₹13',
+        'Total Bill ₹272'
+      ].join('\n'),
+      { allowBareReceiptAmount: true, occurredAtIso: '2026-12-17T14:30:00Z' }
+    );
+    assert.ok(rescanLater);
+    const dupActive = findExactDuplicateMatch(rescanLater, [activeTx], [], { skipLegacyHash: true });
+    assert.ok(dupActive);
+    assert.equal(dupActive.reason, 'reference');
+    assert.equal(dupActive.transaction?.id, 'tx-zepto-1');
+
+    // 2. Deleting that transaction allows immediate re-capture
+    const deletedTx = { ...activeTx, deletedAt: '2026-12-17T15:00:00Z' };
+    const afterDelete = findExactDuplicateMatch(rescanLater, [deletedTx], [], { skipLegacyHash: true });
+    assert.equal(afterDelete, null);
+
+    // 3. Another distinct order with the exact same ₹272 amount captures cleanly without false duplicate
+    const secondOrder = parseTransactionText(
+      [
+        'Order #KTNNSBEWM99999',
+        'Bill Summary',
+        'Paneer ₹259',
+        'Handling Fee ₹13',
+        'Total Bill ₹272'
+      ].join('\n'),
+      { allowBareReceiptAmount: true, occurredAtIso: '2026-12-17T06:01:00Z' }
+    );
+    assert.ok(secondOrder);
+    assert.equal(secondOrder.externalRef, 'KTNNSBEWM99999');
+    const distinctCheck = findExactDuplicateMatch(secondOrder, [activeTx], [], { skipLegacyHash: true });
+    assert.equal(distinctCheck, null);
   });
 });
 

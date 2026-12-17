@@ -1,7 +1,9 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, HostListener, inject, Input, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { Router } from '@angular/router';
 import {
+  AlertController,
   IonButton,
   IonButtons,
   IonContent,
@@ -176,7 +178,33 @@ import { SplitExpenseModalComponent } from '../splits/split-expense-modal.compon
           ></app-item-breakdown-editor>
         }
 
-        @if (txType() === 'expense' && evaluatedMinor() > 0) {
+        @if (linkedSplit(); as split) {
+          <div class="linked-split-card mm-card">
+            <div class="linked-split-top">
+              <div class="linked-split-title">
+                <ion-icon name="people-outline"></ion-icon>
+                <span>{{ store.getSplitBadgeLabel(split) }}</span>
+              </div>
+              <strong class="mm-num">{{ store.formatMoney(split.totalMinor) }}</strong>
+            </div>
+            <div class="linked-split-sub mm-muted">
+              {{ split.title }} • Tracked in Splitwise
+            </div>
+            <div class="linked-split-actions">
+              @if (!split.isSettlement) {
+                <ion-button size="small" fill="outline" (click)="editLinkedSplit()">
+                  Edit Split
+                </ion-button>
+              }
+              <ion-button size="small" fill="outline" (click)="goToSplits()">
+                View Splits
+              </ion-button>
+              <ion-button size="small" fill="clear" color="danger" (click)="removeLinkedSplit()">
+                Remove Split
+              </ion-button>
+            </div>
+          </div>
+        } @else if (txType() === 'expense' && evaluatedMinor() > 0) {
           <ion-button size="small" fill="outline" expand="block" (click)="openSplitWithFriends()">
             <ion-icon slot="start" name="people-outline"></ion-icon>
             Split with Friends ({{ store.formatMoney(evaluatedMinor()) }})
@@ -443,6 +471,38 @@ import { SplitExpenseModalComponent } from '../splits/split-expense-modal.compon
       background: color-mix(in srgb, var(--ion-color-primary) 12%, transparent);
       color: var(--mm-accent-readable);
     }
+    .linked-split-card {
+      padding: 10px 12px;
+      border-radius: 14px;
+      border: 1px solid color-mix(in srgb, #7c3aed 28%, var(--mm-border));
+      background: color-mix(in srgb, #7c3aed 6%, var(--mm-surface-elevated));
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .linked-split-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .linked-split-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--mm-accent-readable);
+    }
+    .linked-split-sub {
+      font-size: 12px;
+    }
+    .linked-split-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 2px;
+    }
     .details-toggle-btn .chevron {
       margin-left: auto;
       color: var(--mm-text-muted);
@@ -451,7 +511,9 @@ import { SplitExpenseModalComponent } from '../splits/split-expense-modal.compon
 })
 export class TransactionModalComponent implements OnInit {
   private readonly modalCtrl = inject(ModalController);
+  private readonly alertCtrl = inject(AlertController);
   private readonly toastCtrl = inject(ToastController);
+  private readonly router = inject(Router);
   readonly store = inject(FinanceStore);
 
   private initialNote = '';
@@ -479,6 +541,9 @@ export class TransactionModalComponent implements OnInit {
   readonly autoSyncItemsTotal = signal<boolean>(true);
 
   readonly itemsTotalMinor = computed(() => computeLineItemsTotalMinor(this.items()));
+  readonly linkedSplit = computed(() =>
+    this.existing ? this.store.getLinkedSplitExpense(this.existing.id) : null
+  );
 
   readonly availableCategories = computed(() =>
     this.txType() === 'income' ? this.store.incomeCategories() : this.store.expenseCategories()
@@ -529,7 +594,11 @@ export class TransactionModalComponent implements OnInit {
       this.note.set(this.presetDraft.note);
       this.occurredAtLocal.set(toLocalInputValue(new Date(this.presetDraft.occurredAt)));
       this.expression.set(String(minorToMajor(this.presetDraft.amountMinor, this.store.settings().decimalPlaces)));
-      this.autoSyncItemsTotal.set(shouldAutoSyncLineItems(this.presetDraft.amountMinor));
+      this.autoSyncItemsTotal.set(shouldAutoSyncLineItems(this.presetDraft.amountMinor, this.presetDraft.items));
+      if (this.presetDraft.items && this.presetDraft.items.length > 0) {
+        this.items.set([...this.presetDraft.items]);
+        this.showItemsEditor.set(true);
+      }
       this.showCategoryGrid.set(false);
       this.initialNote = this.presetDraft.note;
       this.initialCategoryId = this.categoryId();
@@ -741,6 +810,49 @@ export class TransactionModalComponent implements OnInit {
       }
     });
     await modal.present();
+  }
+
+  async editLinkedSplit(): Promise<void> {
+    const split = this.linkedSplit();
+    if (!split) return;
+    const modal = await this.modalCtrl.create({
+      component: SplitExpenseModalComponent,
+      componentProps: { existing: split }
+    });
+    await modal.present();
+  }
+
+  async goToSplits(): Promise<void> {
+    await this.modalCtrl.dismiss(null, 'cancel');
+    await this.router.navigateByUrl('/tabs/splits');
+  }
+
+  async removeLinkedSplit(): Promise<void> {
+    const split = this.linkedSplit();
+    if (!split) return;
+    const alert = await this.alertCtrl.create({
+      header: 'Remove Splitwise Entry?',
+      message: `Remove "${split.title}" from Splitwise?`,
+      buttons: [
+        { text: 'Cancel', role: 'cancel' },
+        {
+          text: 'Keep Record, Remove Split',
+          handler: () => {
+            void this.store.deleteSplitExpense(split.id, { alsoDeleteLinkedTransaction: false });
+          }
+        },
+        {
+          text: 'Delete Both',
+          role: 'destructive',
+          handler: () => {
+            void this.store
+              .deleteSplitExpense(split.id, { alsoDeleteLinkedTransaction: true })
+              .then(() => this.modalCtrl.dismiss(null, 'deleted'));
+          }
+        }
+      ]
+    });
+    await alert.present();
   }
 
   async cancel(): Promise<void> {

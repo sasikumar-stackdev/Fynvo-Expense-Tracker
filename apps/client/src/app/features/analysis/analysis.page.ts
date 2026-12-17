@@ -1,5 +1,18 @@
 import { CommonModule } from '@angular/common';
-import { AfterViewInit, Component, computed, effect, ElementRef, inject, OnDestroy, signal, untracked, ViewChild } from '@angular/core';
+import {
+  AfterViewInit,
+  Component,
+  computed,
+  effect,
+  ElementRef,
+  inject,
+  NgZone,
+  OnDestroy,
+  signal,
+  untracked,
+  ViewChild
+} from '@angular/core';
+import { Transaction } from '@fynvo/shared';
 import {
   IonButtons,
   IonContent,
@@ -9,15 +22,19 @@ import {
   IonSegment,
   IonSegmentButton,
   IonTitle,
-  IonToolbar
+  IonToolbar,
+  ModalController
 } from '@ionic/angular/standalone';
 import { Chart } from 'chart.js/auto';
+import { BackNavigationService } from '../../core/back-navigation.service';
 import { FinanceStore } from '../../core/finance.store';
 import { ThemeService } from '../../core/theme.service';
 import { PeriodHeaderComponent } from '../../shared/period-header.component';
 import { SummaryStripComponent } from '../../shared/summary-strip.component';
+import { TransactionModalComponent } from '../transaction-modal/transaction-modal.component';
 
 type AnalysisMode = 'expense_overview' | 'income_overview' | 'cash_flow' | 'account_analysis';
+type CategoryChartStyle = 'doughnut' | 'bar';
 
 @Component({
   selector: 'app-analysis-page',
@@ -60,20 +77,62 @@ type AnalysisMode = 'expense_overview' | 'income_overview' | 'cash_flow' | 'acco
         <div class="analysis-grid">
           <div class="chart-card mm-card">
             <div class="chart-head">
-              <h3>{{ chartTitle() }}</h3>
-              @if ((mode() === 'expense_overview' || mode() === 'income_overview') && hiddenCategoryIds().size > 0) {
-                <button type="button" class="reset-legend-btn" (click)="showAllCategories()">
-                  Show all ({{ activeBreakdown().length }})
-                </button>
+              <div class="chart-title-wrap">
+                @if (selectedCategory()) {
+                  <button
+                    type="button"
+                    class="back-chip"
+                    (click)="clearSelectedCategory()"
+                    aria-label="Back to all categories"
+                  >
+                    <ion-icon name="arrow-back-outline"></ion-icon>
+                    <span>All</span>
+                  </button>
+                }
+                <h3>{{ chartTitle() }}</h3>
+              </div>
+
+              @if (isCategoryMode()) {
+                <div class="chart-actions">
+                  @if (!selectedCategory()) {
+                    <div class="style-switch" role="group" aria-label="Chart type">
+                      <button
+                        type="button"
+                        class="style-btn"
+                        [class.active]="chartStyle() === 'doughnut'"
+                        (click)="setChartStyle('doughnut')"
+                        aria-label="Pie chart"
+                      >
+                        <ion-icon name="pie-chart-outline"></ion-icon>
+                      </button>
+                      <button
+                        type="button"
+                        class="style-btn"
+                        [class.active]="chartStyle() === 'bar'"
+                        (click)="setChartStyle('bar')"
+                        aria-label="Bar chart"
+                      >
+                        <ion-icon name="bar-chart-outline"></ion-icon>
+                      </button>
+                    </div>
+                  }
+                  @if (!selectedCategory() && hiddenCategoryIds().size > 0) {
+                    <button type="button" class="reset-legend-btn" (click)="showAllCategories()">
+                      Show all ({{ activeBreakdown().length }})
+                    </button>
+                  }
+                </div>
               }
             </div>
             <div class="canvas-box">
               <canvas #chartCanvas></canvas>
             </div>
 
-            @if ((mode() === 'expense_overview' || mode() === 'income_overview') && activeBreakdown().length > 0) {
+            @if (isCategoryMode() && activeBreakdown().length > 0 && !selectedCategory()) {
               <div class="legend-section">
-                <div class="legend-hint mm-muted">Tap a category to hide or show it on the chart</div>
+                <div class="legend-hint mm-muted">
+                  Tap a chart slice/bar or breakdown row to view records • Tap a pill to hide/show
+                </div>
                 <div class="chart-legend-grid">
                   @for (row of activeBreakdown(); track row.category.id; let idx = $index) {
                     <button
@@ -94,30 +153,58 @@ type AnalysisMode = 'expense_overview' | 'income_overview' | 'cash_flow' | 'acco
                 </div>
               </div>
             }
+
+            @if (isCategoryMode() && selectedCategory(); as sel) {
+              <div class="selected-meta-strip">
+                <span class="cat-dot sm" [style.background]="sel.category.color">
+                  <ion-icon [name]="sel.category.icon"></ion-icon>
+                </span>
+                <span class="selected-meta-text">
+                  <strong>{{ sel.transactionCount }}</strong>
+                  {{ sel.transactionCount === 1 ? 'record' : 'records' }} •
+                  <strong class="mm-num">{{ store.formatMoney(sel.totalMinor) }}</strong>
+                  ({{ sel.percentage.toFixed(1) }}%)
+                </span>
+                <button type="button" class="reset-legend-btn" (click)="clearSelectedCategory()">
+                  All categories
+                </button>
+              </div>
+            }
           </div>
 
           <div class="breakdown-card mm-card">
             <h3>Breakdown</h3>
 
-            @if (mode() === 'expense_overview' || mode() === 'income_overview') {
+            @if (isCategoryMode()) {
               @if (activeBreakdown().length === 0) {
                 <p class="mm-muted empty-msg">No {{ mode() === 'expense_overview' ? 'expense' : 'income' }} records in this period.</p>
               } @else {
                 <div class="breakdown-list">
                   @for (row of activeBreakdown(); track row.category.id) {
-                    <div class="breakdown-row">
+                    <button
+                      type="button"
+                      class="breakdown-row interactive-row"
+                      [class.is-selected]="selectedCategoryId() === row.category.id"
+                      (click)="selectCategory(row.category.id)"
+                    >
                       <div class="row-top">
                         <span class="cat-dot" [style.background]="row.category.color">
                           <ion-icon [name]="row.category.icon"></ion-icon>
                         </span>
-                        <span class="row-name">{{ row.category.name }}</span>
-                        <span class="row-pct mm-muted">{{ row.percentage.toFixed(1) }}%</span>
-                        <strong class="row-amt">{{ store.formatMoney(row.totalMinor) }}</strong>
+                        <div class="row-label-col">
+                          <span class="row-name">{{ row.category.name }}</span>
+                          <span class="row-count mm-muted">
+                            {{ row.transactionCount }} {{ row.transactionCount === 1 ? 'record' : 'records' }}
+                          </span>
+                        </div>
+                        <span class="row-pct mm-muted mm-num">{{ row.percentage.toFixed(1) }}%</span>
+                        <strong class="row-amt mm-num">{{ store.formatMoney(row.totalMinor) }}</strong>
+                        <ion-icon class="row-chevron" name="chevron-forward"></ion-icon>
                       </div>
                       <div class="bar-track">
                         <div class="bar-fill" [style.width.%]="row.percentage" [style.background]="row.category.color"></div>
                       </div>
-                    </div>
+                    </button>
                   }
                 </div>
               }
@@ -161,6 +248,52 @@ type AnalysisMode = 'expense_overview' | 'income_overview' | 'cash_flow' | 'acco
             }
           </div>
         </div>
+
+        @if (isCategoryMode() && selectedCategory(); as sel) {
+          <div class="records-card mm-card">
+            <div class="records-head">
+              <div class="records-title-wrap">
+                <span class="cat-dot" [style.background]="sel.category.color">
+                  <ion-icon [name]="sel.category.icon"></ion-icon>
+                </span>
+                <div>
+                  <h3>{{ sel.category.name }} Records</h3>
+                  <span class="mm-muted records-sub">
+                    {{ selectedCategoryRecords().length }}
+                    {{ selectedCategoryRecords().length === 1 ? 'record' : 'records' }} • Total
+                    <strong class="mm-num">{{ store.formatMoney(sel.totalMinor) }}</strong>
+                  </span>
+                </div>
+              </div>
+              <button type="button" class="reset-legend-btn" (click)="clearSelectedCategory()">
+                Clear filter
+              </button>
+            </div>
+
+            <div class="category-records-list">
+              @for (tx of selectedCategoryRecords(); track tx.id) {
+                <button type="button" class="cat-tx-row" (click)="openTransaction(tx)">
+                  <div class="cat-tx-main">
+                    <span class="cat-tx-note">{{ tx.note || sel.category.name }}</span>
+                    <span class="cat-tx-meta mm-muted">
+                      {{ getAccountName(tx.accountId) }} • {{ formatTxDate(tx.occurredAt) }}
+                      @if (tx.items && tx.items.length > 0) {
+                        <span class="item-count-pill">{{ tx.items.length }} items</span>
+                      }
+                    </span>
+                  </div>
+                  <strong
+                    class="cat-tx-amt mm-num"
+                    [class.mm-amount-expense]="tx.type === 'expense'"
+                    [class.mm-amount-income]="tx.type === 'income'"
+                  >
+                    {{ tx.type === 'income' ? '+' : '-' }}{{ store.formatMoney(tx.amountMinor) }}
+                  </strong>
+                </button>
+              }
+            </div>
+          </div>
+        }
       </div>
     </ion-content>
   `,
@@ -198,10 +331,76 @@ type AnalysisMode = 'expense_overview' | 'income_overview' | 'cash_flow' | 'acco
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      flex-wrap: wrap;
       margin-bottom: 10px;
     }
     .chart-head h3 {
       margin: 0;
+    }
+    .chart-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .chart-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .style-switch {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 999px;
+      background: var(--mm-surface-elevated);
+      border: 1px solid var(--mm-border);
+      gap: 2px;
+    }
+    .style-btn {
+      width: 30px;
+      height: 26px;
+      border-radius: 999px;
+      border: none;
+      background: transparent;
+      color: var(--mm-text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15px;
+      cursor: pointer;
+    }
+    .style-btn.active {
+      background: var(--ion-color-primary);
+      color: #ffffff;
+    }
+    .back-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--mm-border);
+      background: var(--mm-surface-elevated);
+      color: var(--mm-text);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .selected-meta-strip {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--mm-border);
+      background: var(--mm-surface-elevated);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .selected-meta-text {
+      flex: 1;
+      font-size: 12.5px;
+      min-width: 140px;
     }
     .reset-legend-btn {
       padding: 5px 10px;
@@ -283,6 +482,26 @@ type AnalysisMode = 'expense_overview' | 'income_overview' | 'cash_flow' | 'acco
       flex-direction: column;
       gap: 6px;
     }
+    .breakdown-row.interactive-row {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 14px;
+      padding: 8px 10px;
+      margin: -4px 0;
+      color: var(--mm-text);
+      cursor: pointer;
+      transition: background 0.16s var(--mm-ease), border-color 0.16s var(--mm-ease);
+    }
+    .breakdown-row.interactive-row:hover {
+      background: var(--mm-surface-elevated);
+      border-color: var(--mm-border);
+    }
+    .breakdown-row.interactive-row.is-selected {
+      background: color-mix(in srgb, var(--ion-color-primary) 10%, var(--mm-surface-elevated));
+      border-color: color-mix(in srgb, var(--mm-accent-readable) 42%, var(--mm-border));
+    }
     .breakdown-row.account-row {
       flex-direction: row;
       align-items: center;
@@ -306,12 +525,116 @@ type AnalysisMode = 'expense_overview' | 'income_overview' | 'cash_flow' | 'acco
       font-size: 15px;
       flex-shrink: 0;
     }
-    .row-name {
+    .cat-dot.sm {
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    .row-label-col {
       flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .row-name {
       font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .row-count {
+      font-size: 11px;
     }
     .row-pct {
       font-size: 12px;
+    }
+    .row-chevron {
+      font-size: 15px;
+      color: var(--mm-text-muted);
+      flex-shrink: 0;
+    }
+    .records-card {
+      padding: clamp(14px, 2vw, 18px);
+      border-radius: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      animation: mmCardRise 0.22s var(--mm-ease) both;
+    }
+    .records-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .records-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .records-title-wrap h3 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 800;
+    }
+    .records-sub {
+      font-size: 12px;
+    }
+    .category-records-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .cat-tx-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 14px;
+      border: 1px solid var(--mm-border);
+      background: var(--mm-surface-elevated);
+      color: var(--mm-text);
+      text-align: left;
+      cursor: pointer;
+    }
+    .cat-tx-main {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .cat-tx-note {
+      font-size: 14px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .cat-tx-meta {
+      font-size: 11.5px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .item-count-pill {
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--ion-color-primary) 12%, transparent);
+      color: var(--mm-accent-readable);
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+    .cat-tx-amt {
+      font-size: 14.5px;
+      font-weight: 800;
+      flex-shrink: 0;
     }
     .bar-track {
       height: 7px;
@@ -345,12 +668,23 @@ type AnalysisMode = 'expense_overview' | 'income_overview' | 'cash_flow' | 'acco
 export class AnalysisPage implements AfterViewInit, OnDestroy {
   readonly store = inject(FinanceStore);
   private readonly theme = inject(ThemeService);
+  private readonly modalCtrl = inject(ModalController);
+  private readonly backNav = inject(BackNavigationService);
+  private readonly ngZone = inject(NgZone);
+
   readonly mode = signal<AnalysisMode>('expense_overview');
+  readonly chartStyle = signal<CategoryChartStyle>('doughnut');
   readonly hiddenCategoryIds = signal<Set<string>>(new Set());
+  readonly selectedCategoryId = signal<string | null>(null);
 
   @ViewChild('chartCanvas') chartCanvas?: ElementRef<HTMLCanvasElement>;
   private chartInstance: Chart | null = null;
   private readonly viewReady = signal(false);
+  private unregisterBackHandler: (() => void) | null = null;
+
+  readonly isCategoryMode = computed(
+    () => this.mode() === 'expense_overview' || this.mode() === 'income_overview'
+  );
 
   readonly activeBreakdown = computed(() =>
     this.mode() === 'income_overview'
@@ -358,7 +692,28 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
       : this.store.getCategoryBreakdown('expense')
   );
 
+  readonly selectedCategory = computed(() => {
+    const id = this.selectedCategoryId();
+    if (!id || !this.isCategoryMode()) return null;
+    return this.activeBreakdown().find((row) => row.category.id === id) ?? null;
+  });
+
+  readonly selectedCategoryRecords = computed(() => {
+    const id = this.selectedCategoryId();
+    if (!id || !this.isCategoryMode()) return [];
+    const targetType = this.mode() === 'income_overview' ? 'income' : 'expense';
+    return this.store
+      .periodTransactions()
+      .filter((tx) => tx.type === targetType && tx.categoryId === id)
+      .slice()
+      .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+  });
+
   readonly chartTitle = computed(() => {
+    const sel = this.selectedCategory();
+    if (sel) {
+      return `${sel.category.name} Timeline`;
+    }
     switch (this.mode()) {
       case 'expense_overview':
         return 'Expense by Category';
@@ -372,10 +727,21 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
   });
 
   constructor() {
+    this.unregisterBackHandler = this.backNav.registerHandler(45, () => {
+      if (!this.backNav.isRouteActive('/tabs/analysis')) return false;
+      if (this.selectedCategoryId()) {
+        this.clearSelectedCategory();
+        return true;
+      }
+      return false;
+    });
+
     effect(() => {
       if (!this.viewReady()) return;
       // Track dependencies reactively
       this.mode();
+      this.chartStyle();
+      this.selectedCategory();
       this.store.periodTransactions();
       this.store.accountsWithBalances();
       this.store.settings();
@@ -390,6 +756,8 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.unregisterBackHandler?.();
+    this.unregisterBackHandler = null;
     this.chartInstance?.destroy();
   }
 
@@ -401,8 +769,47 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
       val === 'account_analysis'
     ) {
       this.hiddenCategoryIds.set(new Set());
+      this.selectedCategoryId.set(null);
       this.mode.set(val);
     }
+  }
+
+  setChartStyle(style: CategoryChartStyle): void {
+    if (this.chartStyle() === style) return;
+    this.chartStyle.set(style);
+  }
+
+  selectCategory(categoryId: string): void {
+    if (this.selectedCategoryId() === categoryId) {
+      this.selectedCategoryId.set(null);
+      return;
+    }
+    this.selectedCategoryId.set(categoryId);
+  }
+
+  clearSelectedCategory(): void {
+    this.selectedCategoryId.set(null);
+  }
+
+  getAccountName(accountId: string): string {
+    return this.store.activeAccounts().find((a) => a.id === accountId)?.name ?? 'Account';
+  }
+
+  formatTxDate(iso: string): string {
+    return new Date(iso).toLocaleString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+  }
+
+  async openTransaction(tx: Transaction): Promise<void> {
+    const modal = await this.modalCtrl.create({
+      component: TransactionModalComponent,
+      componentProps: { existing: tx }
+    });
+    await modal.present();
   }
 
   isCategoryHidden(categoryId: string): boolean {
@@ -418,6 +825,11 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
     }
     this.hiddenCategoryIds.set(next);
 
+    if (this.chartStyle() === 'bar') {
+      this.renderChart();
+      return;
+    }
+
     if (this.chartInstance) {
       this.chartInstance.toggleDataVisibility(index);
       this.chartInstance.update();
@@ -427,15 +839,19 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
   showAllCategories(): void {
     const items = this.activeBreakdown();
     const chart = this.chartInstance;
+    this.hiddenCategoryIds.set(new Set());
+    if (this.chartStyle() === 'bar') {
+      this.renderChart();
+      return;
+    }
     if (chart) {
-      items.forEach((item, idx) => {
-        if (this.hiddenCategoryIds().has(item.category.id) && !chart.getDataVisibility(idx)) {
+      items.forEach((_, idx) => {
+        if (!chart.getDataVisibility(idx)) {
           chart.toggleDataVisibility(idx);
         }
       });
       chart.update();
     }
-    this.hiddenCategoryIds.set(new Set());
   }
 
   private renderChart(): void {
@@ -454,8 +870,119 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
     const expenseColor = styles.getPropertyValue('--mm-expense').trim() || '#c92a2a';
 
     if (currentMode === 'expense_overview' || currentMode === 'income_overview') {
+      const selected = untracked(() => this.selectedCategory());
+      if (selected) {
+        const records = untracked(() => this.selectedCategoryRecords());
+        const useMonthBuckets =
+          this.store.periodGranularity() === 'yearly' || this.store.periodGranularity() === 'all';
+        const bucketMap = new Map<string, { minor: number; count: number }>();
+
+        for (const tx of [...records].reverse()) {
+          const d = new Date(tx.occurredAt);
+          const label = useMonthBuckets
+            ? d.toLocaleDateString('en-IN', { month: 'short', year: '2-digit' })
+            : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+          const cur = bucketMap.get(label) ?? { minor: 0, count: 0 };
+          cur.minor += tx.amountMinor;
+          cur.count += 1;
+          bucketMap.set(label, cur);
+        }
+
+        const labels = Array.from(bucketMap.keys());
+        const values = Array.from(bucketMap.values());
+        this.chartInstance = new Chart(canvas, {
+          type: 'bar',
+          data: {
+            labels,
+            datasets: [
+              {
+                label: selected.category.name,
+                data: values.map((v) => v.minor / factor),
+                backgroundColor: selected.category.color,
+                borderRadius: 8,
+                maxBarThickness: 42
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  label: (ctx) => {
+                    const entry = values[ctx.dataIndex];
+                    if (!entry) return '';
+                    const recWord = entry.count === 1 ? 'record' : 'records';
+                    return `${this.store.formatMoney(entry.minor)} • ${entry.count} ${recWord}`;
+                  }
+                }
+              }
+            },
+            scales: {
+              x: { ticks: { color: mutedColor }, grid: { color: 'transparent' } },
+              y: { ticks: { color: mutedColor }, grid: { color: gridColor } }
+            }
+          }
+        });
+        return;
+      }
+
       const items = this.activeBreakdown();
       const hidden = untracked(() => this.hiddenCategoryIds());
+      const style = this.chartStyle();
+
+      if (style === 'bar') {
+        const visibleItems = items.filter((i) => !hidden.has(i.category.id));
+        this.chartInstance = new Chart(canvas, {
+          type: 'bar',
+          data: {
+            labels: visibleItems.length ? visibleItems.map((i) => i.category.name) : ['No Data'],
+            datasets: [
+              {
+                data: visibleItems.length ? visibleItems.map((i) => i.totalMinor / factor) : [0],
+                backgroundColor: visibleItems.length
+                  ? visibleItems.map((i) => i.category.color)
+                  : [isDark ? '#334155' : '#cfd8dc'],
+                borderRadius: 8,
+                maxBarThickness: 44
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            onClick: (_, elements) => {
+              const idx = elements[0]?.index;
+              if (idx === undefined) return;
+              const picked = visibleItems[idx];
+              if (picked) {
+                this.ngZone.run(() => this.selectCategory(picked.category.id));
+              }
+            },
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  label: (ctx) => {
+                    const row = visibleItems[ctx.dataIndex];
+                    if (!row) return 'No Data';
+                    const recWord = row.transactionCount === 1 ? 'record' : 'records';
+                    return `${this.store.formatMoney(row.totalMinor)} • ${row.transactionCount} ${recWord}`;
+                  }
+                }
+              }
+            },
+            scales: {
+              x: { ticks: { color: mutedColor }, grid: { color: 'transparent' } },
+              y: { ticks: { color: mutedColor }, grid: { color: gridColor } }
+            }
+          }
+        });
+        return;
+      }
+
       this.chartInstance = new Chart(canvas, {
         type: 'doughnut',
         data: {
@@ -473,9 +1000,27 @@ export class AnalysisPage implements AfterViewInit, OnDestroy {
         options: {
           responsive: true,
           maintainAspectRatio: false,
+          onClick: (_, elements) => {
+            const idx = elements[0]?.index;
+            if (idx === undefined) return;
+            const picked = items[idx];
+            if (picked) {
+              this.ngZone.run(() => this.selectCategory(picked.category.id));
+            }
+          },
           plugins: {
             legend: {
               display: false
+            },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => {
+                  const row = items[ctx.dataIndex];
+                  if (!row) return 'No Data';
+                  const recWord = row.transactionCount === 1 ? 'record' : 'records';
+                  return `${row.category.name}: ${this.store.formatMoney(row.totalMinor)} (${row.transactionCount} ${recWord})`;
+                }
+              }
             }
           }
         }

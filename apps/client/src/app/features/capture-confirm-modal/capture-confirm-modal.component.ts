@@ -1,7 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, inject, Input, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { CapturedDraft, matchMerchantRule, TransactionType } from '@fynvo/shared';
+import { CapturedDraft, matchMerchantRule, minorToMajor, parseMajorToMinor, TransactionType } from '@fynvo/shared';
 import {
   IonButton,
   IonButtons,
@@ -58,18 +58,34 @@ import { FinanceStore } from '../../core/finance.store';
           </div>
 
           <div class="hero-amount-row">
-            <span
-              class="hero-amount mm-num"
-              [class.mm-amount-expense]="txType() === 'expense'"
-              [class.mm-amount-income]="txType() === 'income'"
-            >
-              {{ store.formatMoney(draft.amountMinor) }}
-            </span>
+            <div class="hero-amount-edit">
+              <span
+                class="hero-currency mm-num"
+                [class.mm-amount-expense]="txType() === 'expense'"
+                [class.mm-amount-income]="txType() === 'income'"
+              >
+                {{ store.settings().currencySymbol }}
+              </span>
+              <input
+                type="text"
+                inputmode="decimal"
+                class="hero-amount-input mm-num"
+                [class.mm-amount-expense]="txType() === 'expense'"
+                [class.mm-amount-income]="txType() === 'income'"
+                [ngModel]="amountInput()"
+                (ngModelChange)="amountInput.set($event)"
+                aria-label="Transaction amount"
+              />
+            </div>
             <span class="conf-badge">{{ draft.confidence | titlecase }}</span>
           </div>
 
-          @if (draft.rawText && draft.rawText !== note()) {
-            <div class="raw-quote">“{{ draft.rawText }}”</div>
+          @if (draft.items && draft.items.length > 0) {
+            <div class="items-chip">{{ draft.items.length }} bill items detected — tap Edit to review</div>
+          }
+
+          @if (displayRawText() && displayRawText() !== note()) {
+            <div class="raw-quote">“{{ displayRawText() }}”</div>
           }
         </div>
 
@@ -169,10 +185,33 @@ import { FinanceStore } from '../../core/finance.store';
       justify-content: space-between;
       gap: 10px;
     }
-    .hero-amount {
+    .hero-amount-edit {
+      display: flex;
+      align-items: baseline;
+      gap: 4px;
+      flex: 1;
+      min-width: 0;
+    }
+    .hero-currency {
+      font-size: 24px;
+      font-weight: 800;
+      line-height: 1.1;
+    }
+    .hero-amount-input {
+      width: 100%;
+      min-width: 0;
+      background: transparent;
+      border: none;
+      border-bottom: 1.5px dashed var(--mm-border);
+      padding: 2px 4px;
       font-size: 28px;
       font-weight: 800;
       line-height: 1.1;
+      outline: none;
+      transition: border-color 0.16s ease;
+    }
+    .hero-amount-input:focus {
+      border-bottom-color: var(--ion-color-primary);
     }
     .conf-badge {
       font-size: 11px;
@@ -192,6 +231,17 @@ import { FinanceStore } from '../../core/finance.store';
       background: var(--mm-surface);
       border: 1px dashed var(--mm-border);
       word-break: break-word;
+      max-height: 92px;
+      overflow-y: auto;
+    }
+    .items-chip {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--mm-accent-readable);
+      background: rgba(var(--ion-color-primary-rgb), 0.12);
+      border: 1px solid rgba(var(--ion-color-primary-rgb), 0.25);
+      border-radius: 8px;
+      padding: 5px 9px;
     }
     .field-grid {
       display: grid;
@@ -248,19 +298,32 @@ export class CaptureConfirmModalComponent implements OnInit {
   @Input({ required: true }) draft!: CapturedDraft;
 
   readonly txType = signal<'expense' | 'income'>('expense');
+  readonly amountInput = signal('');
   readonly note = signal('');
   readonly accountId = signal('');
   readonly categoryId = signal('');
   readonly rememberRule = signal(true);
 
+  readonly editedAmountMinor = computed(() =>
+    parseMajorToMinor(this.amountInput(), this.store.settings().decimalPlaces)
+  );
+
   readonly availableCategories = computed(() =>
     this.txType() === 'income' ? this.store.incomeCategories() : this.store.expenseCategories()
+  );
+
+  readonly displayRawText = computed(() =>
+    (this.draft?.rawText ?? '')
+      .replace(/^\[HERO_(?:AMOUNT|MERCHANT)\][^\r\n]*(?:\r?\n)?/gim, '')
+      .trim()
   );
 
   readonly sourceLabel = computed(() => {
     switch (this.draft?.source) {
       case 'notification':
         return 'Notification';
+      case 'receipt':
+        return 'Receipt';
       case 'webhook':
         return 'Webhook';
       case 'recurring':
@@ -272,6 +335,9 @@ export class CaptureConfirmModalComponent implements OnInit {
 
   ngOnInit(): void {
     this.txType.set(this.draft.type === 'income' ? 'income' : 'expense');
+    this.amountInput.set(
+      String(minorToMajor(this.draft.amountMinor, this.store.settings().decimalPlaces))
+    );
     this.note.set(this.draft.note || this.draft.merchant || '');
     this.accountId.set(this.draft.accountId || this.store.activeAccounts()[0]?.id || '');
 
@@ -299,9 +365,11 @@ export class CaptureConfirmModalComponent implements OnInit {
   }
 
   async editMore(): Promise<void> {
+    const resolvedMinor = this.editedAmountMinor() > 0 ? this.editedAmountMinor() : this.draft.amountMinor;
     const editedDraft: CapturedDraft = {
       ...this.draft,
       type: this.txType() as TransactionType,
+      amountMinor: resolvedMinor,
       accountId: this.accountId(),
       categoryId: this.categoryId() || null,
       note: this.note().trim() || this.draft.note
@@ -313,14 +381,21 @@ export class CaptureConfirmModalComponent implements OnInit {
     const cleanNote = this.note().trim() || this.draft.note || this.draft.merchant;
     const catId = this.categoryId() || null;
     const accId = this.accountId();
+    const resolvedMinor = this.editedAmountMinor();
+    if (resolvedMinor <= 0) {
+      return;
+    }
     const saved = await this.store.saveTransaction({
       type: this.txType(),
-      amountMinor: this.draft.amountMinor,
+      amountMinor: resolvedMinor,
       accountId: accId,
       toAccountId: null,
       categoryId: catId,
       note: cleanNote,
-      occurredAt: this.draft.occurredAt
+      occurredAt: this.draft.occurredAt,
+      ...(this.draft.items && this.draft.items.length > 0 ? { items: this.draft.items } : {}),
+      ...(this.draft.externalRef ? { externalRef: this.draft.externalRef } : {}),
+      ...(this.draft.captureFingerprint ? { captureFingerprint: this.draft.captureFingerprint } : {})
     });
 
     const haystack = `${this.draft.rawText} ${this.draft.merchant} ${this.draft.note}`;
@@ -343,7 +418,7 @@ export class CaptureConfirmModalComponent implements OnInit {
       await this.store.recordRuleMatchAndAutoSplit(saved, activeRule);
     }
 
-    await this.store.dismissDraft(this.draft.id);
+    await this.store.dismissDraft(this.draft.id, false);
     await this.modalCtrl.dismiss(saved, 'saved');
   }
 }

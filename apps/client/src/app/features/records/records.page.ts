@@ -1,7 +1,9 @@
 import { CommonModule } from '@angular/common';
 import { Component, DestroyRef, HostListener, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { Router } from '@angular/router';
 import {
+  AlertController,
   IonButton,
   IonButtons,
   IonCheckbox,
@@ -23,6 +25,7 @@ import {
   CapturedDraft,
   computeLineItemsTotalMinor,
   shouldAutoSyncLineItems,
+  SplitExpense,
   Transaction,
   TransactionLineItem,
   TransactionType
@@ -35,6 +38,7 @@ import { ItemBreakdownEditorComponent } from '../../shared/item-breakdown-editor
 import { PeriodHeaderComponent } from '../../shared/period-header.component';
 import { SafeSpendBannerComponent } from '../../shared/safe-spend-banner.component';
 import { SummaryStripComponent } from '../../shared/summary-strip.component';
+import { SplitExpenseModalComponent } from '../splits/split-expense-modal.component';
 import { RecurringModalComponent } from '../recurring/recurring-modal.component';
 import { TransactionModalComponent } from '../transaction-modal/transaction-modal.component';
 import { RecordDetailModalComponent } from './record-detail-modal.component';
@@ -214,7 +218,27 @@ interface DayGroup {
               }
             </ion-select>
 
+            <button
+              type="button"
+              class="split-filter-pill"
+              [class.active]="store.filterSplitOnly()"
+              (click)="store.filterSplitOnly.set(!store.filterSplitOnly())"
+            >
+              <ion-icon name="people-outline"></ion-icon>
+              <span>Splitwise Only</span>
+            </button>
+
             <ion-button fill="clear" size="small" (click)="store.resetFilters()">Clear Filters</ion-button>
+          </div>
+        }
+
+        @if (store.filterSplitOnly()) {
+          <div class="split-active-bar mm-card">
+            <span>Showing <strong>Splitwise-linked</strong> records</span>
+            <div class="split-active-actions">
+              <button type="button" class="sel-hint-link" (click)="openSplitsTab()">Manage Splits</button>
+              <button type="button" class="sel-hint-link" (click)="store.filterSplitOnly.set(false)">Show All</button>
+            </div>
           </div>
         }
 
@@ -375,6 +399,12 @@ interface DayGroup {
                         <div class="tx-meta">
                           <div class="tx-title-row">
                             <span class="tx-title">{{ getTxTitle(tx) }}</span>
+                            @if (getLinkedSplit(tx); as linkedSplit) {
+                              <span class="split-link-chip" [class.settlement]="linkedSplit.isSettlement">
+                                <ion-icon name="people-outline"></ion-icon>
+                                {{ getSplitChipLabel(linkedSplit) }}
+                              </span>
+                            }
                             @if ((tx.items?.length ?? 0) > 0) {
                               <span class="items-count-chip">{{ tx.items!.length }} items</span>
                             }
@@ -454,6 +484,30 @@ interface DayGroup {
                   <div><span class="mm-muted">Date & Time</span><strong>{{ formatFullDate(tx.occurredAt) }}</strong></div>
                   <div><span class="mm-muted">Notes</span><strong>{{ tx.note || '—' }}</strong></div>
                 </div>
+
+                @if (getLinkedSplit(tx); as linkedSplit) {
+                  <div class="inspector-split-box">
+                    <div class="split-box-head">
+                      <span class="split-link-chip" [class.settlement]="linkedSplit.isSettlement">
+                        <ion-icon name="people-outline"></ion-icon>
+                        {{ getSplitChipLabel(linkedSplit) }}
+                      </span>
+                      <strong class="mm-num">{{ store.formatMoney(linkedSplit.totalMinor) }}</strong>
+                    </div>
+                    <div class="split-box-title">{{ linkedSplit.title }}</div>
+                    <div class="split-box-actions">
+                      <ion-button size="small" fill="outline" (click)="editLinkedSplit(linkedSplit)">
+                        Edit Split
+                      </ion-button>
+                      <ion-button size="small" fill="outline" (click)="openSplitsTab()">
+                        Splits Tab
+                      </ion-button>
+                      <ion-button size="small" fill="clear" color="danger" (click)="confirmDeleteLinkedSplit(linkedSplit, tx)">
+                        Remove Split
+                      </ion-button>
+                    </div>
+                  </div>
+                }
 
                 <div class="inspector-breakdown">
                   <app-item-breakdown-editor
@@ -780,6 +834,89 @@ interface DayGroup {
       color: var(--mm-accent-readable);
       flex-shrink: 0;
     }
+    .split-link-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: color-mix(in srgb, #7c3aed 14%, transparent);
+      color: color-mix(in srgb, #7c3aed 88%, var(--mm-text));
+      border: 1px solid color-mix(in srgb, #7c3aed 26%, transparent);
+      max-width: 140px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .split-link-chip.settlement {
+      background: color-mix(in srgb, var(--mm-income) 13%, transparent);
+      color: var(--mm-income);
+      border-color: color-mix(in srgb, var(--mm-income) 28%, transparent);
+    }
+    .split-link-chip ion-icon {
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+    .split-filter-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 9px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--mm-border);
+      background: var(--mm-surface-elevated);
+      color: var(--mm-text);
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .split-filter-pill.active {
+      background: color-mix(in srgb, #7c3aed 15%, var(--mm-surface));
+      border-color: color-mix(in srgb, #7c3aed 48%, var(--mm-border));
+      color: var(--mm-accent-readable);
+    }
+    .split-active-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 12px;
+      margin-bottom: 10px;
+      font-size: 12.5px;
+    }
+    .split-active-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .inspector-split-box {
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--mm-border);
+      background: var(--mm-surface-elevated);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .split-box-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .split-box-title {
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .split-box-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
     .tx-detail-btn {
       margin: 0 -4px 0 0;
       width: 30px;
@@ -1035,7 +1172,9 @@ interface DayGroup {
 })
 export class RecordsPage {
   private readonly modalCtrl = inject(ModalController);
+  private readonly alertCtrl = inject(AlertController);
   private readonly toastCtrl = inject(ToastController);
+  private readonly router = inject(Router);
   private readonly backNav = inject(BackNavigationService);
   readonly store = inject(FinanceStore);
 
@@ -1160,6 +1299,54 @@ export class RecordsPage {
 
   getAccountName(id: string): string {
     return this.store.activeAccounts().find((a) => a.id === id)?.name ?? 'Account';
+  }
+
+  getLinkedSplit(tx: Transaction): SplitExpense | null {
+    return this.store.getLinkedSplitExpense(tx.id);
+  }
+
+  getSplitChipLabel(exp: SplitExpense): string {
+    return this.store.getSplitBadgeLabel(exp);
+  }
+
+  async openSplitsTab(): Promise<void> {
+    await this.router.navigateByUrl('/tabs/splits');
+  }
+
+  async editLinkedSplit(exp: SplitExpense): Promise<void> {
+    const modal = await this.modalCtrl.create({
+      component: SplitExpenseModalComponent,
+      componentProps: { existing: exp }
+    });
+    await modal.present();
+  }
+
+  async confirmDeleteLinkedSplit(exp: SplitExpense, tx: Transaction): Promise<void> {
+    const alert = await this.alertCtrl.create({
+      header: 'Remove Splitwise Entry?',
+      message: `Remove "${exp.title}" (${this.store.formatMoney(exp.totalMinor)}) from Splitwise?`,
+      buttons: [
+        { text: 'Cancel', role: 'cancel' },
+        {
+          text: 'Remove Split Only',
+          handler: () => {
+            void this.store.deleteSplitExpense(exp.id, { alsoDeleteLinkedTransaction: false });
+          }
+        },
+        {
+          text: 'Remove Both',
+          role: 'destructive',
+          handler: () => {
+            void this.store.deleteSplitExpense(exp.id, { alsoDeleteLinkedTransaction: true }).then(() => {
+              if (this.selectedTx()?.id === tx.id) {
+                this.selectedTx.set(null);
+              }
+            });
+          }
+        }
+      ]
+    });
+    await alert.present();
   }
 
   getTxTitle(tx: Transaction): string {

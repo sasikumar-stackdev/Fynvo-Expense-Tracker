@@ -24,6 +24,7 @@ import {
   DateRange,
   DebtTransfer,
   extractLearnPattern,
+  findExactDuplicateMatch,
   findSelfTransferCounterpart,
   formatMinorAmount,
   formatPeriodLabel,
@@ -109,6 +110,7 @@ export class FinanceStore {
   readonly filterAccountId = signal<string | null>(null);
   readonly filterCategoryId = signal<string | null>(null);
   readonly filterType = signal<TransactionType | null>(null);
+  readonly filterSplitOnly = signal<boolean>(false);
 
   readonly initialized = this._initialized.asReadonly();
   readonly settings = this._settings.asReadonly();
@@ -171,6 +173,16 @@ export class FinanceStore {
       .filter((e) => !e.deletedAt)
       .sort((a, b) => new Date(b.occurredAt).getTime() - new Date(a.occurredAt).getTime())
   );
+
+  readonly splitExpenseByLinkedTxId = computed(() => {
+    const map = new Map<string, SplitExpense>();
+    for (const exp of this.activeSplitExpenses()) {
+      if (exp.linkedTransactionId) {
+        map.set(exp.linkedTransactionId, exp);
+      }
+    }
+    return map;
+  });
 
   readonly splitBalancesByMember = computed(() => {
     const map = new Map<string, number>();
@@ -284,26 +296,37 @@ export class FinanceStore {
     const accountFilter = this.filterAccountId();
     const categoryFilter = this.filterCategoryId();
     const typeFilter = this.filterType();
+    const splitOnly = this.filterSplitOnly();
 
     const accountMap = new Map(this.activeAccounts().map((a) => [a.id, a]));
     const categoryMap = new Map(this.activeCategories().map((c) => [c.id, c]));
+    const splitMap = this.splitExpenseByLinkedTxId();
+    const groupMap = new Map(this.activeSplitGroups().map((g) => [g.id, g]));
 
     return this.periodTransactions().filter((t) => {
       if (typeFilter && t.type !== typeFilter) return false;
       if (accountFilter && t.accountId !== accountFilter && t.toAccountId !== accountFilter) return false;
       if (categoryFilter && t.categoryId !== categoryFilter) return false;
+      const linkedSplit = splitMap.get(t.id);
+      if (splitOnly && !linkedSplit) return false;
       if (query) {
         const catName = t.categoryId ? categoryMap.get(t.categoryId)?.name.toLowerCase() ?? '' : 'transfer';
         const accName = accountMap.get(t.accountId)?.name.toLowerCase() ?? '';
         const toAccName = t.toAccountId ? accountMap.get(t.toAccountId)?.name.toLowerCase() ?? '' : '';
         const note = t.note.toLowerCase();
         const amountStr = String(t.amountMinor / Math.pow(10, this._settings().decimalPlaces));
+        const splitSearch = linkedSplit
+          ? `split splitwise ${linkedSplit.title.toLowerCase()} ${
+              linkedSplit.groupId ? (groupMap.get(linkedSplit.groupId)?.name.toLowerCase() ?? '') : '1-on-1'
+            }`
+          : '';
         if (
           !catName.includes(query) &&
           !accName.includes(query) &&
           !toAccName.includes(query) &&
           !note.includes(query) &&
-          !amountStr.includes(query)
+          !amountStr.includes(query) &&
+          !splitSearch.includes(query)
         ) {
           return false;
         }
@@ -595,6 +618,7 @@ export class FinanceStore {
     this.filterAccountId.set(null);
     this.filterCategoryId.set(null);
     this.filterType.set(null);
+    this.filterSplitOnly.set(false);
   }
 
   getCategoryBreakdown(type: CategoryType): CategoryBreakdownItem[] {
@@ -632,11 +656,19 @@ export class FinanceStore {
     note: string;
     occurredAt: string;
     items?: TransactionLineItem[];
+    externalRef?: string | null;
+    captureFingerprint?: string | null;
   }): Promise<Transaction> {
     const nowIso = new Date().toISOString();
     const existing = input.id ? this._transactions().find((t) => t.id === input.id) : undefined;
     const resolvedItems =
       input.items !== undefined ? normalizeLineItems(input.items) : existing?.items;
+    const externalRef =
+      input.externalRef !== undefined ? input.externalRef : (existing?.externalRef ?? null);
+    const captureFingerprint =
+      input.captureFingerprint !== undefined
+        ? input.captureFingerprint
+        : (existing?.captureFingerprint ?? null);
     const record: Transaction = {
       id: input.id ?? createUuid(),
       type: input.type,
@@ -647,6 +679,8 @@ export class FinanceStore {
       note: input.note.trim(),
       occurredAt: input.occurredAt,
       ...(resolvedItems && resolvedItems.length > 0 ? { items: resolvedItems } : {}),
+      ...(externalRef ? { externalRef } : {}),
+      ...(captureFingerprint ? { captureFingerprint } : {}),
       updatedAt: nowIso,
       deletedAt: null
     };
@@ -734,6 +768,7 @@ export class FinanceStore {
     const tombstoned: Transaction = { ...existing, deletedAt: nowIso, updatedAt: nowIso };
     await this.storage.putOne('transactions', tombstoned);
     this._transactions.update((list) => upsertItem(list, tombstoned));
+    await this.unlinkDeletedTransactionsFromSplits([id], nowIso);
   }
 
   async deleteTransactions(ids: readonly string[]): Promise<number> {
@@ -747,7 +782,26 @@ export class FinanceStore {
 
     await this.storage.putMany('transactions', tombstoned);
     this._transactions.update((list) => mergeMany(list, tombstoned));
+    await this.unlinkDeletedTransactionsFromSplits(
+      tombstoned.map((t) => t.id),
+      nowIso
+    );
     return tombstoned.length;
+  }
+
+  private async unlinkDeletedTransactionsFromSplits(
+    txIds: readonly string[],
+    nowIso = new Date().toISOString()
+  ): Promise<void> {
+    if (txIds.length === 0) return;
+    const txSet = new Set(txIds);
+    const affected = this._splitExpenses()
+      .filter((e) => !e.deletedAt && e.linkedTransactionId && txSet.has(e.linkedTransactionId))
+      .map((e) => ({ ...e, linkedTransactionId: null, updatedAt: nowIso }));
+    if (affected.length === 0) return;
+
+    await this.storage.putMany('split_expenses', affected);
+    this._splitExpenses.update((list) => mergeMany(list, affected));
   }
 
   async saveRecurringRule(input: {
@@ -876,11 +930,14 @@ export class FinanceStore {
       type?: TransactionType;
       merchant?: string;
       allowBareReceiptAmount?: boolean;
+      forceDuplicate?: boolean;
     }
   ): Promise<{
     status: 'saved' | 'draft' | 'duplicate' | 'ignored';
     draft?: CapturedDraft;
     transaction?: Transaction;
+    duplicateTransaction?: Transaction;
+    duplicateDraft?: CapturedDraft;
   }> {
     if (options?.resolution === 'dismissed') {
       if (options.draftId) {
@@ -939,34 +996,45 @@ export class FinanceStore {
       ? { ...baseParsed, type: options.type }
       : baseParsed;
 
-    if (this.hasRecentDismissedHash(parsed.dedupeHash)) {
-      return { status: 'ignored' };
-    }
+    if (!options?.forceDuplicate) {
+      if (source !== 'receipt' && this.hasRecentDismissedHash(parsed.dedupeHash)) {
+        return { status: 'ignored' };
+      }
 
-    if (
-      source === 'notification' &&
-      options?.resolution !== 'approved' &&
-      this.hasRecentCrossAppDuplicate(parsed.type, parsed.amountMinor, occurredAtIso, options?.draftId)
-    ) {
-      return { status: 'duplicate' };
-    }
+      if (
+        source === 'notification' &&
+        options?.resolution !== 'approved' &&
+        this.hasRecentCrossAppDuplicate(parsed.type, parsed.amountMinor, occurredAtIso, options?.draftId)
+      ) {
+        return { status: 'duplicate' };
+      }
 
-    if (this.hasDuplicateHash(parsed.dedupeHash)) {
-      if (options?.resolution === 'approved') {
-        const matchingDraft = this._capturedDrafts().find(
-          (d) => d.id === options.draftId || d.dedupeHash === parsed.dedupeHash
-        );
-        if (matchingDraft) {
-          const tx = await this.approveDraft(matchingDraft.id, {
+      const exactDup = findExactDuplicateMatch(parsed, this._transactions(), this._capturedDrafts(), {
+        excludeDraftId: options?.draftId,
+        skipLegacyHash: source === 'receipt' && !parsed.externalRef
+      });
+      if (exactDup) {
+        if (options?.resolution === 'approved' && exactDup.draft) {
+          const tx = await this.approveDraft(exactDup.draft.id, {
             categoryId: options.categoryId,
             accountId: options.accountId ?? undefined,
             type: options.type,
             note: options.note
           });
-          return tx ? { status: 'saved', transaction: tx } : { status: 'duplicate' };
+          return tx
+            ? { status: 'saved', transaction: tx }
+            : {
+              status: 'duplicate',
+              duplicateTransaction: exactDup.transaction,
+              duplicateDraft: exactDup.draft
+            };
         }
+        return {
+          status: 'duplicate',
+          duplicateTransaction: exactDup.transaction,
+          duplicateDraft: exactDup.draft
+        };
       }
-      return { status: 'duplicate' };
     }
 
     const haystack = `${parsed.merchant} ${options?.merchant ?? ''} ${rawText}`;
@@ -1050,7 +1118,10 @@ export class FinanceStore {
           toAccountId: effectiveToAccountId,
           categoryId: effectiveCategoryId,
           note: finalNote,
-          occurredAt: occurredAtIso
+          occurredAt: occurredAtIso,
+          ...(parsed.items && parsed.items.length > 0 ? { items: parsed.items } : {}),
+          ...(parsed.externalRef ? { externalRef: parsed.externalRef } : {}),
+          ...(parsed.captureFingerprint ? { captureFingerprint: parsed.captureFingerprint } : {})
         }));
       if (matchedRule && !pairedTx && effectiveType !== 'transfer') {
         await this.recordRuleMatchAndAutoSplit(transaction, matchedRule);
@@ -1070,6 +1141,9 @@ export class FinanceStore {
       merchant: cleanedMerchant || 'Auto-captured',
       note: finalNote,
       occurredAt: occurredAtIso,
+      ...(parsed.items && parsed.items.length > 0 ? { items: parsed.items } : {}),
+      ...(parsed.externalRef ? { externalRef: parsed.externalRef } : {}),
+      ...(parsed.captureFingerprint ? { captureFingerprint: parsed.captureFingerprint } : {}),
       dedupeHash: parsed.dedupeHash,
       confidence: parsed.confidence,
       createdAt: new Date().toISOString()
@@ -1140,7 +1214,10 @@ export class FinanceStore {
         toAccountId: resolvedToAccountId,
         categoryId: resolvedType === 'transfer' ? null : finalCategoryId,
         note: cleanNote,
-        occurredAt: draft.occurredAt
+        occurredAt: draft.occurredAt,
+        ...(draft.items && draft.items.length > 0 ? { items: draft.items } : {}),
+        ...(draft.externalRef ? { externalRef: draft.externalRef } : {}),
+        ...(draft.captureFingerprint ? { captureFingerprint: draft.captureFingerprint } : {})
       }));
 
     const userCorrectedInPopup =
@@ -1830,6 +1907,19 @@ export class FinanceStore {
     this._goalPots.update((list) => upsertItem(list, deleted));
   }
 
+  getLinkedSplitExpense(transactionId: string): SplitExpense | null {
+    return this.splitExpenseByLinkedTxId().get(transactionId) ?? null;
+  }
+
+  getSplitBadgeLabel(exp: SplitExpense): string {
+    if (exp.isSettlement) return 'Split Settlement';
+    if (exp.groupId) {
+      const grp = this.activeSplitGroups().find((g) => g.id === exp.groupId);
+      if (grp) return `Split • ${grp.name}`;
+    }
+    return 'Splitwise';
+  }
+
   getGroupExpenses(groupId: string): SplitExpense[] {
     return this.activeSplitExpenses().filter((e) => e.groupId === groupId);
   }
@@ -1932,16 +2022,26 @@ export class FinanceStore {
     return record;
   }
 
-  async deleteSplitGroup(id: string): Promise<void> {
+  async deleteSplitGroup(id: string, clearExpenses = true): Promise<void> {
     const existing = this._splitGroups().find((g) => g.id === id);
     if (!existing || existing.deletedAt) return;
+    const nowIso = new Date().toISOString();
     const deleted: SplitGroup = {
       ...existing,
-      deletedAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
+      deletedAt: nowIso,
+      updatedAt: nowIso
     };
     await this.storage.putOne('split_groups', deleted);
     this._splitGroups.update((list) => upsertItem(list, deleted));
+
+    if (clearExpenses) {
+      const groupExpIds = this.activeSplitExpenses()
+        .filter((e) => e.groupId === id)
+        .map((e) => e.id);
+      if (groupExpIds.length > 0) {
+        await this.clearSplitExpensesByIds(groupExpIds);
+      }
+    }
   }
 
   async saveSplitExpense(input: {
@@ -1988,16 +2088,133 @@ export class FinanceStore {
     return record;
   }
 
-  async deleteSplitExpense(id: string): Promise<void> {
-    const existing = this._splitExpenses().find((e) => e.id === id);
-    if (!existing || existing.deletedAt) return;
-    const deleted: SplitExpense = {
-      ...existing,
-      deletedAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-    await this.storage.putOne('split_expenses', deleted);
-    this._splitExpenses.update((list) => upsertItem(list, deleted));
+  async deleteSplitExpense(
+    id: string,
+    options?: { alsoDeleteLinkedTransaction?: boolean }
+  ): Promise<void> {
+    await this.clearSplitExpensesByIds([id], {
+      alsoDeleteLinkedTransactions: options?.alsoDeleteLinkedTransaction
+    });
+  }
+
+  async clearSplitExpensesByIds(
+    ids: readonly string[],
+    options?: { alsoDeleteLinkedTransactions?: boolean }
+  ): Promise<number> {
+    if (ids.length === 0) return 0;
+    const idSet = new Set(ids);
+    const nowIso = new Date().toISOString();
+    const targets = this._splitExpenses().filter((e) => !e.deletedAt && idSet.has(e.id));
+    if (targets.length === 0) return 0;
+
+    const tombstoned: SplitExpense[] = targets.map((e) => ({
+      ...e,
+      deletedAt: nowIso,
+      updatedAt: nowIso
+    }));
+    await this.storage.putMany('split_expenses', tombstoned);
+    this._splitExpenses.update((list) => mergeMany(list, tombstoned));
+
+    if (options?.alsoDeleteLinkedTransactions) {
+      const linkedTxIds = targets
+        .map((e) => e.linkedTransactionId)
+        .filter((txId): txId is string => Boolean(txId));
+      if (linkedTxIds.length > 0) {
+        await this.deleteTransactions(linkedTxIds);
+      }
+    }
+    return tombstoned.length;
+  }
+
+  async clearGroupSplitExpenses(
+    groupId: string,
+    options?: { alsoDeleteLinkedTransactions?: boolean }
+  ): Promise<number> {
+    const ids = this.activeSplitExpenses()
+      .filter((e) => e.groupId === groupId)
+      .map((e) => e.id);
+    return this.clearSplitExpensesByIds(ids, options);
+  }
+
+  async clearFriendSplitExpenses(
+    friendId: string,
+    options?: { alsoDeleteLinkedTransactions?: boolean }
+  ): Promise<number> {
+    const ids = this.activeSplitExpenses()
+      .filter(
+        (e) =>
+          e.payers.some((p) => p.memberId === friendId) ||
+          e.shares.some((s) => s.memberId === friendId)
+      )
+      .map((e) => e.id);
+    return this.clearSplitExpensesByIds(ids, options);
+  }
+
+  async clearSettledSplitActivity(options?: {
+    alsoDeleteLinkedTransactions?: boolean;
+  }): Promise<number> {
+    const idsToClear = new Set<string>();
+    const activeExpenses = this.activeSplitExpenses();
+
+    // 1. Groups with zero remaining debts across all members
+    for (const grp of this.activeSplitGroups()) {
+      const groupExps = activeExpenses.filter((e) => e.groupId === grp.id);
+      if (groupExps.length > 0 && computeSimplifiedDebts(groupExps).length === 0) {
+        for (const e of groupExps) idsToClear.add(e.id);
+      }
+    }
+
+    // 2. Friends whose overall net balance with Self is 0 (for 1-on-1 / non-group settled entries)
+    const balances = this.splitBalancesByMember();
+    const settledFriendIds = new Set(
+      this.otherSplitMembers()
+        .filter((m) => (balances.get(m.id) ?? 0) === 0)
+        .map((m) => m.id)
+    );
+    const selfId = this.selfSplitMemberId();
+    for (const exp of activeExpenses) {
+      if (exp.groupId) continue;
+      const participants = new Set([
+        ...exp.payers.map((p) => p.memberId),
+        ...exp.shares.map((s) => s.memberId)
+      ]);
+      participants.delete(selfId);
+      if (participants.size > 0 && Array.from(participants).every((id) => settledFriendIds.has(id))) {
+        idsToClear.add(exp.id);
+      }
+    }
+
+    return this.clearSplitExpensesByIds(Array.from(idsToClear), options);
+  }
+
+  async clearAllSplitExpenses(options?: {
+    alsoDeleteLinkedTransactions?: boolean;
+  }): Promise<number> {
+    const ids = this.activeSplitExpenses().map((e) => e.id);
+    return this.clearSplitExpensesByIds(ids, options);
+  }
+
+  async clearAllSplitwiseData(options?: {
+    alsoDeleteLinkedTransactions?: boolean;
+  }): Promise<void> {
+    await this.clearAllSplitExpenses(options);
+    const nowIso = new Date().toISOString();
+
+    const groups = this._splitGroups()
+      .filter((g) => !g.deletedAt)
+      .map((g) => ({ ...g, deletedAt: nowIso, updatedAt: nowIso }));
+    if (groups.length > 0) {
+      await this.storage.putMany('split_groups', groups);
+      this._splitGroups.update((list) => mergeMany(list, groups));
+    }
+
+    const friends = this._splitMembers()
+      .filter((m) => !m.deletedAt && !m.isSelf)
+      .map((m) => ({ ...m, deletedAt: nowIso, updatedAt: nowIso }));
+    if (friends.length > 0) {
+      await this.storage.putMany('split_members', friends);
+      this._splitMembers.update((list) => mergeMany(list, friends));
+    }
   }
 
   async settleUpMember(input: {

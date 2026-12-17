@@ -13,7 +13,7 @@ export type FontScale = 'compact' | 'default' | 'comfortable' | 'large';
 export type CurrencyPosition = 'prefix' | 'suffix';
 export type PeriodGranularity = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom' | 'all';
 export type RecurringFrequency = 'daily' | 'weekly' | 'monthly' | 'yearly';
-export type CaptureSource = 'notification' | 'recurring' | 'webhook' | 'csv';
+export type CaptureSource = 'notification' | 'receipt' | 'recurring' | 'webhook' | 'csv';
 export type CaptureConfidence = 'high' | 'medium' | 'low';
 export type AutoBackupFrequency = 'off' | 'daily' | 'weekly' | 'monthly';
 
@@ -63,6 +63,8 @@ export interface Transaction extends SyncableEntity {
   note: string;
   occurredAt: string;
   items?: TransactionLineItem[];
+  externalRef?: string | null;
+  captureFingerprint?: string | null;
 }
 
 export interface Budget extends SyncableEntity {
@@ -127,6 +129,9 @@ export interface CapturedDraft {
   merchant: string;
   note: string;
   occurredAt: string;
+  items?: TransactionLineItem[];
+  externalRef?: string | null;
+  captureFingerprint?: string | null;
   dedupeHash: string;
   confidence: CaptureConfidence;
   createdAt: string;

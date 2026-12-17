@@ -3,11 +3,13 @@ import { Router } from '@angular/router';
 import { App } from '@capacitor/app';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { ModalController, ToastController } from '@ionic/angular/standalone';
-import { CapturedDraft, extractReceiptTimestampIso } from '@fynvo/shared';
+import { CapturedDraft, extractReceiptTimestampIso, Transaction } from '@fynvo/shared';
 import { CaptureConfirmModalComponent } from '../features/capture-confirm-modal/capture-confirm-modal.component';
 import { SplitExpenseModalComponent } from '../features/splits/split-expense-modal.component';
 import { TransactionModalComponent } from '../features/transaction-modal/transaction-modal.component';
+import { DuplicateReceiptDialogComponent } from '../shared/duplicate-receipt-dialog.component';
 import { FinanceStore } from './finance.store';
+import { PinService } from './pin.service';
 
 export interface CapturedNotificationItem {
   id?: string;
@@ -116,10 +118,14 @@ export class AutoCaptureService {
   private readonly modalCtrl = inject(ModalController);
   private readonly toastCtrl = inject(ToastController);
   private readonly router = inject(Router);
+  private readonly pinService = inject(PinService);
 
   private initialized = false;
   private activePopupDraftId: string | null = null;
   private activeEditorDraftId: string | null = null;
+  private deferredPendingAction: { draftId: string; openSplit: boolean } | null = null;
+  private deferredConfirmDraftId: string | null = null;
+  private deferredShareUrl: string | null = null;
   private drainPromise: Promise<number> | null = null;
 
   private static readonly AUTO_ENABLED_ONCE_KEY = 'fynvo_capture_auto_enabled_once';
@@ -147,6 +153,16 @@ export class AutoCaptureService {
         this.store.activeAccounts();
         this.store.activeMerchantRules();
         void this.syncNativeConfig();
+      },
+      { injector: this.injector }
+    );
+
+    effect(
+      () => {
+        if (!this.store.initialized() || this.pinService.isLocked()) return;
+        if (this.deferredShareUrl || this.deferredPendingAction || this.deferredConfirmDraftId) {
+          void this.flushDeferredUiActions();
+        }
       },
       { injector: this.injector }
     );
@@ -185,6 +201,10 @@ export class AutoCaptureService {
   }
 
   private async handleCaptureUrl(rawUrl: string): Promise<void> {
+    if (this.pinService.isLocked()) {
+      this.deferredShareUrl = rawUrl;
+      return;
+    }
     try {
       const parsed = new URL(rawUrl);
       const text = parsed.searchParams.get('text') ?? '';
@@ -346,14 +366,22 @@ export class AutoCaptureService {
 
       if (!suppressPendingLaunch) {
         if (pendingSplitId) {
-          const draft = this.store.pendingDrafts().find((d) => d.id === pendingSplitId);
-          if (draft) {
-            void this.openDraftSplitModal(draft);
+          if (this.pinService.isLocked()) {
+            this.deferredPendingAction = { draftId: pendingSplitId, openSplit: true };
+          } else {
+            const draft = this.store.pendingDrafts().find((d) => d.id === pendingSplitId);
+            if (draft) {
+              void this.openDraftSplitModal(draft);
+            }
           }
         } else if (pendingEditId) {
-          const draft = this.store.pendingDrafts().find((d) => d.id === pendingEditId);
-          if (draft) {
-            void this.openDraftEditorModal(draft);
+          if (this.pinService.isLocked()) {
+            this.deferredPendingAction = { draftId: pendingEditId, openSplit: false };
+          } else {
+            const draft = this.store.pendingDrafts().find((d) => d.id === pendingEditId);
+            if (draft) {
+              void this.openDraftEditorModal(draft);
+            }
           }
         }
       }
@@ -376,8 +404,19 @@ export class AutoCaptureService {
   }
 
   async openDraftForConfirmation(draftId: string, openSplit = false): Promise<boolean> {
+    if (this.deferredPendingAction?.draftId === draftId) {
+      this.deferredPendingAction = null;
+    }
+    if (this.pinService.isLocked()) {
+      this.deferredPendingAction = { draftId, openSplit };
+      return true;
+    }
     if (this.isAndroid) {
       await this.drainAndIngest({ suppressPendingLaunch: true });
+    }
+    if (this.pinService.isLocked()) {
+      this.deferredPendingAction = { draftId, openSplit };
+      return true;
     }
     if (this.activeEditorDraftId === draftId) {
       return true;
@@ -410,9 +449,10 @@ export class AutoCaptureService {
     }
 
     const occurredAtIso = (isReceipt ? extractReceiptTimestampIso(clean) : null) ?? new Date().toISOString();
+    const captureSource = isReceipt ? 'receipt' : 'notification';
     const res = await this.store.ingestCapturedTextDetailed(
       clean,
-      'notification',
+      captureSource,
       occurredAtIso,
       { allowBareReceiptAmount: isReceipt }
     );
@@ -426,21 +466,98 @@ export class AutoCaptureService {
     } else if (res.status === 'draft' && res.draft) {
       await this.presentConfirmationPopup(res.draft);
     } else if (res.status === 'duplicate') {
+      if (isReceipt) {
+        await this.presentDuplicateReceiptPrompt(clean, occurredAtIso, res);
+      } else {
+        const toast = await this.toastCtrl.create({
+          message: 'Duplicate transaction already recorded.',
+          duration: 2200,
+          position: 'bottom'
+        });
+        await toast.present();
+      }
+    } else {
+      const cleanPreview = clean
+        .replace(/^\[HERO_(?:AMOUNT|MERCHANT)\][^\r\n]*(?:\r?\n)?/gim, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120);
       const toast = await this.toastCtrl.create({
-        message: 'Duplicate transaction already recorded.',
+        message: isReceipt
+          ? 'Could not detect transaction amount on receipt. Enter amount manually.'
+          : 'Could not detect transaction amount from shared text.',
+        duration: 2800,
+        position: 'bottom'
+      });
+      await toast.present();
+      if (isReceipt && cleanPreview) {
+        const modal = await this.modalCtrl.create({
+          component: TransactionModalComponent,
+          componentProps: {
+            presetType: 'expense',
+            presetNote: cleanPreview
+          }
+        });
+        await modal.present();
+      }
+    }
+  }
+
+  private async presentDuplicateReceiptPrompt(
+    cleanText: string,
+    occurredAtIso: string,
+    result: { duplicateTransaction?: Transaction; duplicateDraft?: CapturedDraft }
+  ): Promise<void> {
+    const matched = result.duplicateTransaction ?? result.duplicateDraft;
+    const accountLabel = matched?.accountId
+      ? (this.store.activeAccounts().find((a) => a.id === matched.accountId)?.name ?? '')
+      : '';
+    const categoryLabel = matched?.categoryId
+      ? (this.store.activeCategories().find((c) => c.id === matched.categoryId)?.name ?? '')
+      : '';
+    const dateFormatted = matched?.occurredAt
+      ? new Date(matched.occurredAt).toLocaleString(undefined, {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit'
+        })
+      : '';
+
+    const modal = await this.modalCtrl.create({
+      component: DuplicateReceiptDialogComponent,
+      cssClass: 'fynvo-confirm-modal',
+      componentProps: {
+        txType: matched?.type ?? 'expense',
+        amountFormatted: matched ? this.store.formatMoney(matched.amountMinor) : '',
+        matchedNote: matched?.note || 'Transaction',
+        accountLabel,
+        categoryLabel,
+        dateFormatted,
+        externalRef: matched?.externalRef ?? '',
+        locationLabel: result.duplicateDraft ? 'In Pending Review' : 'In Active Records'
+      }
+    });
+    await modal.present();
+    const { role } = await modal.onDidDismiss();
+    if (role !== 'add-anyway') return;
+
+    const forced = await this.store.ingestCapturedTextDetailed(
+      cleanText,
+      'receipt',
+      occurredAtIso,
+      { allowBareReceiptAmount: true, forceDuplicate: true }
+    );
+    if (forced.status === 'saved' && forced.transaction) {
+      const toast = await this.toastCtrl.create({
+        message: `Saved ${this.store.formatMoney(forced.transaction.amountMinor)} to Records.`,
         duration: 2200,
         position: 'bottom'
       });
       await toast.present();
-    } else {
-      const toast = await this.toastCtrl.create({
-        message: isReceipt
-          ? 'Could not detect transaction amount on receipt. Try Edit/Manual entry.'
-          : 'Could not detect transaction amount from shared text.',
-        duration: 2600,
-        position: 'bottom'
-      });
-      await toast.present();
+    } else if (forced.status === 'draft' && forced.draft) {
+      await this.presentConfirmationPopup(forced.draft);
     }
   }
 
@@ -491,7 +608,44 @@ export class AutoCaptureService {
     });
   }
 
+  private async flushDeferredUiActions(): Promise<void> {
+    const shareUrl = this.deferredShareUrl;
+    this.deferredShareUrl = null;
+    if (shareUrl) {
+      await this.handleCaptureUrl(shareUrl);
+    }
+
+    const action = this.deferredPendingAction;
+    this.deferredPendingAction = null;
+    const confirmDraftId = this.deferredConfirmDraftId;
+    this.deferredConfirmDraftId = null;
+
+    if (action) {
+      if (this.activeEditorDraftId === action.draftId) return;
+      const draft = this.store.pendingDrafts().find((d) => d.id === action.draftId);
+      if (draft) {
+        if (action.openSplit) {
+          await this.openDraftSplitModal(draft);
+        } else {
+          await this.openDraftEditorModal(draft);
+        }
+        return;
+      }
+    }
+
+    if (confirmDraftId) {
+      const draft = this.store.pendingDrafts().find((d) => d.id === confirmDraftId);
+      if (draft) {
+        await this.presentConfirmationPopup(draft);
+      }
+    }
+  }
+
   async presentConfirmationPopup(draft: CapturedDraft): Promise<void> {
+    if (this.pinService.isLocked()) {
+      this.deferredConfirmDraftId = draft.id;
+      return;
+    }
     if (this.activePopupDraftId === draft.id) return;
     this.activePopupDraftId = draft.id;
 
@@ -563,6 +717,7 @@ export class AutoCaptureService {
         componentProps: {
           presetTitle: savedTx?.note || draft.note || draft.merchant,
           presetAmountMinor: savedTx?.amountMinor ?? draft.amountMinor,
+          presetItems: savedTx?.items ?? draft.items ?? [],
           presetAccountId: savedTx?.accountId ?? draft.accountId,
           presetCategoryId: savedTx?.categoryId ?? draft.categoryId,
           linkedTransactionId: savedTx?.id ?? null

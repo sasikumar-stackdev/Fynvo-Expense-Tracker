@@ -62,6 +62,7 @@ export class AppComponent implements OnInit {
     await this.store.init();
     await this.pinService.refreshDeviceSecuritySupport();
     this.pinService.evaluateStartupLock();
+    await this.pinService.initLifecycleProtection();
     this.backNav.init();
     this.widgetBridge.init();
     await this.autoBackup.init();
